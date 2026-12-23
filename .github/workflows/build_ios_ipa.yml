@@ -14,7 +14,7 @@ on:
 jobs:
   build-ios-ipa:
     name: 云端 macOS 编译 Memora IPA
-    runs-on: macos-15
+    runs-on: macos-latest
     timeout-minutes: 35
 
     steps:
