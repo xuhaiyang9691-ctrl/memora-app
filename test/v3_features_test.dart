@@ -12,48 +12,67 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   group('V3.0.0 核心特性测试', () {
-    test('常见英语词组与短语接入 1000 条离线大词池并支持每日自动更新', () async {
+    test('查词离线词池保持完整不动（8000英语/2000短语/3000日语 + 1000 CEFR A1），学习模块接入 CEFR A1 每日更新', () async {
       SharedPreferences.setMockInitialValues({});
       final store = VocabStore();
       await store.initialize();
 
-      // 1. 验证 2000 条英语常见短语池加载完整，且每条均有读音、中文解释与例句
-      final pool =
+      // 1. 验证查词/翻译用的 2000 英语短语词池与 1000 CEFR A1 词池均完整可用
+      final phrasePool =
           await store.wordPool.loadPool(WordPoolService.englishPhrasesAsset);
-      expect(pool.length, 2000);
-      for (final entry in pool.take(60)) {
+      expect(phrasePool.length, 2000);
+      final cefrPool =
+          await store.wordPool.loadPool(WordPoolService.cefrA1Asset);
+      expect(cefrPool.length, 1000);
+      expect(
+        cefrPool.take(5).map((e) => e.word).toList(),
+        ['lunch', 'sandwich', 'rice', 'soup', 'fruit'],
+      );
+      int splitCount = 0;
+      for (final entry in cefrPool) {
         expect(entry.word.trim().isNotEmpty, isTrue);
         expect(entry.phonetic.trim().isNotEmpty, isTrue);
         expect(entry.meaning.trim().isNotEmpty, isTrue);
         expect(entry.example.trim().isNotEmpty, isTrue);
+        expect(entry.note, isEmpty);
+        expect(entry.segments, isNotEmpty);
+        final rebuilt = StringBuffer();
+        for (int i = 0; i < entry.segments.length; i++) {
+          if (i > 0 && entry.segments[i].startsNewWord) rebuilt.write(' ');
+          rebuilt.write(entry.segments[i].letters);
+        }
+        expect(rebuilt.toString(), entry.word);
+        if (entry.segments.length >= 2) splitCount += 1;
       }
+      expect(splitCount, greaterThanOrEqualTo(995));
 
-      // 2. 验证 deck_en_phrases 已绑定大词池并释放首批 20 条
-      final phraseDeck = store.deckById('deck_en_phrases')!;
-      expect(phraseDeck.dailyAutoUpdate, isTrue);
-      expect(phraseDeck.poolTotalCount, 2000);
-      expect(phraseDeck.poolReleasedCount, 20);
-      expect(store.cardsInDeck('deck_en_phrases').length, 20);
+      // 2. 验证 deck_cefr_a1 已绑定 1000 词池并释放首批 20 条
+      final cefrDeck = store.deckById('deck_cefr_a1')!;
+      expect(cefrDeck.name, 'CEFR A1（零基础生存）');
+      expect(cefrDeck.dailyAutoUpdate, isTrue);
+      expect(cefrDeck.poolTotalCount, 1000);
+      expect(cefrDeck.poolReleasedCount, 20);
+      expect(store.cardsInDeck('deck_cefr_a1').length, 20);
 
       // 3. 未完成本批练习时，次日不会更新
       final tomorrow = DateTime.now().add(const Duration(days: 1));
       final notUpdated = await store.checkAndRunDailyAutoUpdates(now: tomorrow);
       expect(notUpdated, isEmpty);
-      expect(store.cardsInDeck('deck_en_phrases').length, 20);
+      expect(store.cardsInDeck('deck_cefr_a1').length, 20);
 
-      // 4. 今日完成词组词库本批 20 条练习 + 选词快测 + 拼写听写后，次日自动解锁下一批 (+20 -> 40)
+      // 4. 今日完成本批 20 条练习 + 选词快测 + 拼写听写后，次日自动解锁下一批 (+20 -> 40)
       final today = DateTime.now();
-      for (final cardId in phraseDeck.currentBatchCardIds) {
+      for (final cardId in cefrDeck.currentBatchCardIds) {
         await store.submitSm2Review(cardId, ReviewQuality.good, now: today);
       }
       await store.markQuizSessionCompleted(
         isSpelling: false,
-        deckId: 'deck_en_phrases',
+        deckId: 'deck_cefr_a1',
         now: today,
       );
       await store.markQuizSessionCompleted(
         isSpelling: true,
-        deckId: 'deck_en_phrases',
+        deckId: 'deck_cefr_a1',
         now: today,
       );
       final sameDay = await store.checkAndRunDailyAutoUpdates(now: today);
@@ -61,14 +80,14 @@ void main() {
 
       final nextDay = await store.checkAndRunDailyAutoUpdates(now: tomorrow);
       expect(nextDay.length, 1);
-      expect(store.cardsInDeck('deck_en_phrases').length, 40);
-      expect(store.deckById('deck_en_phrases')!.poolReleasedCount, 40);
+      expect(store.cardsInDeck('deck_cefr_a1').length, 40);
+      expect(store.deckById('deck_cefr_a1')!.poolReleasedCount, 40);
 
-      // 5. 自由修改每日学习数量时，词组词库也同步生效
+      // 5. 自由修改每日学习数量时实时同步生效
       await store.updateDailyLearningCount(15, syncToAutoUpdateDecks: true);
-      expect(store.deckById('deck_en_phrases')!.dailyBatchSize, 15);
+      expect(store.deckById('deck_cefr_a1')!.dailyBatchSize, 15);
       expect(
-        store.dailyBatchStatusForDeck('deck_en_phrases')!.totalCount,
+        store.dailyBatchStatusForDeck('deck_cefr_a1')!.totalCount,
         15,
       );
     });

@@ -4,8 +4,8 @@ import 'dart:math';
 import 'package:flutter/foundation.dart';
 
 import '../data/seed_decks.dart';
-import '../data/seed_phrases.dart';
 import '../models/ai_config.dart';
+import '../models/japanese_course.dart';
 import '../models/phonics_segment.dart';
 import '../models/study_stats.dart';
 import '../models/sync_config.dart';
@@ -16,6 +16,7 @@ import '../services/gemini_bridge_service.dart';
 import '../services/gemini_service.dart';
 import '../services/import_export_service.dart';
 import '../services/ipa_audio_service.dart';
+import '../services/ja_audio_service.dart';
 import '../services/phonics_splitter.dart';
 import '../services/sm2_service.dart';
 import '../services/storage_service.dart';
@@ -64,12 +65,14 @@ class DailyBatchStatus {
 
 /// 全局应用状态容器（V3.0：支持 6000 英语/1000 词组/3000 日语每日自动更新、全库查词、多设备云同步及自由增删）
 class VocabStore extends ChangeNotifier {
-  static const int currentSchemaVersion = 5;
+  static const int currentSchemaVersion = 7;
 
   final StorageService _storage;
   final TtsService _tts;
   final IpaAudioService _ipaAudio;
+  final JaAudioService _jaAudio;
   final WordPoolService _wordPool;
+  final JapaneseCourseService _jaCourse;
   final CloudSyncService _cloudSync;
   final GeminiService _gemini;
   final Random _random = Random();
@@ -83,7 +86,9 @@ class VocabStore extends ChangeNotifier {
   CloudSyncConfig _syncConfig = const CloudSyncConfig();
   AiConfig _aiConfig = const AiConfig();
   List<AiTutorMessage> _tutorMessages = [];
+  List<AiTutorMessage> _jaTutorMessages = [];
   Set<String> _masteredKana = <String>{};
+  JaStudyProgress _jaProgress = const JaStudyProgress();
   Map<String, int> _deletedDecks = {};
   Map<String, int> _deletedCards = {};
 
@@ -95,18 +100,23 @@ class VocabStore extends ChangeNotifier {
     StorageService? storage,
     TtsService? tts,
     IpaAudioService? ipaAudio,
+    JaAudioService? jaAudio,
     WordPoolService? wordPool,
+    JapaneseCourseService? jaCourse,
     CloudSyncService? cloudSync,
     GeminiService? gemini,
   })  : _storage = storage ?? StorageService(),
         _tts = tts ?? TtsService(),
         _ipaAudio = ipaAudio ?? IpaAudioService(),
+        _jaAudio = jaAudio ?? JaAudioService(),
         _wordPool = wordPool ?? WordPoolService(),
+        _jaCourse = jaCourse ?? JapaneseCourseService(),
         _cloudSync = cloudSync ?? CloudSyncService(),
         _gemini = gemini ?? GeminiService();
 
   IpaAudioService get ipaAudio => _ipaAudio;
   WordPoolService get wordPool => _wordPool;
+  JapaneseCourseService get jaCourse => _jaCourse;
   GeminiService get gemini => _gemini;
 
   bool get isLoading => _isLoading;
@@ -118,7 +128,16 @@ class VocabStore extends ChangeNotifier {
   CloudSyncConfig get syncConfig => _syncConfig;
   AiConfig get aiConfig => _aiConfig;
   List<AiTutorMessage> get tutorMessages => List.unmodifiable(_tutorMessages);
+  List<AiTutorMessage> get jaTutorMessages =>
+      List.unmodifiable(_jaTutorMessages);
   Set<String> get masteredKana => Set<String>.unmodifiable(_masteredKana);
+  JaStudyProgress get jaProgress => _jaProgress;
+  DailyStudyStat get jaTodayStat {
+    final key = StudyDateUtils.todayKey();
+    return _jaProgress.dailyStats[key] ?? DailyStudyStat(dateKey: key);
+  }
+  int get jaCurrentStreak =>
+      StudyDateUtils.calculateCurrentStreak(_jaProgress.dailyStats);
   String? get dailyUpdateBanner => _dailyUpdateBanner;
 
   void dismissDailyUpdateBanner() {
@@ -137,14 +156,8 @@ class VocabStore extends ChangeNotifier {
       final initialized = await _storage.isInitialized();
       if (!initialized) {
         _decks = SeedData.buildDecks();
-        // 英语高频（6000 词池）、常见英语词组（1000 词池）与日语常用（3000 词池）均按每日自动更新从离线词池释放第一批，
-        // 其余精选词库直接载入内置卡片
-        _cards = SeedData.buildCards()
-            .where((c) =>
-                c.deckId != 'deck_en_core' &&
-                c.deckId != SeedPhrases.deckId &&
-                c.deckId != 'deck_ja_n5n4')
-            .toList();
+        // CEFR A1（零基础生存）1,000 词按每日自动更新从离线词池释放首批
+        _cards = [];
         _stats = {};
         _settings = const AppSettings();
         _syncConfig = const CloudSyncConfig();
@@ -163,19 +176,18 @@ class VocabStore extends ChangeNotifier {
         _syncConfig = await _storage.loadSyncConfig();
         _aiConfig = await _storage.loadAiConfig();
         _tutorMessages = await _storage.loadTutorHistory();
+        _jaTutorMessages = await _storage.loadJaTutorHistory();
         _masteredKana = await _storage.loadMasteredKana();
+        _jaProgress = await _storage.loadJaProgress();
         _deletedDecks = await _storage.loadDeletedDecks();
         _deletedCards = await _storage.loadDeletedCards();
 
         final schemaVer = await _storage.getSchemaVersion();
-        if (schemaVer < 2) {
-          await _migrateFromV1ToV2();
-        }
-        if (schemaVer < 3) {
-          await _migrateFromV2ToV3();
-        }
-        if (schemaVer < currentSchemaVersion) {
-          await _migrateToV5ShuffledPools();
+        if (schemaVer < 6) {
+          await _migrateToV6CefrA1Only();
+          await _storage.setSchemaVersion(currentSchemaVersion);
+        } else if (schemaVer < currentSchemaVersion) {
+          await _migrateToV7RefreshCefrA1Cards();
           await _storage.setSchemaVersion(currentSchemaVersion);
         }
 
@@ -202,126 +214,82 @@ class VocabStore extends ChangeNotifier {
     }
   }
 
-  /// V1 -> V2 平滑升级：为英语高频与日语词库绑定 6000/3000 离线大词池，并补齐「常见英语词组」词库
-  Future<void> _migrateFromV1ToV2() async {
-    final today = StudyDateUtils.todayKey();
-    final now = DateTime.now().millisecondsSinceEpoch;
-
-    for (int i = 0; i < _decks.length; i++) {
-      final d = _decks[i];
-      if (d.id == 'deck_en_core' && !d.hasWordPool) {
-        final existingCards = cardsInDeck(d.id);
-        final allReviewed = existingCards.isNotEmpty &&
-            existingCards.every((c) => c.lastReviewedAt != null);
-        _decks[i] = d.copyWith(
-          description: '内置 6,000 个高频英语核心词，完成当日练习后次日自动更新下一批',
-          poolAssetPath: WordPoolService.english6000Asset,
-          poolTotalCount: 6000,
-          dailyAutoUpdate: true,
-          dailyBatchSize: 20,
-          poolReleasedCount: existingCards.length,
-          currentBatchDateKey: today,
-          currentBatchCardIds: existingCards.map((c) => c.id).toList(),
-          lastBatchCompletedDateKey: allReviewed ? today : null,
-          updatedAt: now,
-        );
-      } else if (d.id == 'deck_ja_n5n4' && !d.hasWordPool) {
-        final existingCards = cardsInDeck(d.id);
-        final allReviewed = existingCards.isNotEmpty &&
-            existingCards.every((c) => c.lastReviewedAt != null);
-        _decks[i] = d.copyWith(
-          name: '日语常用核心词汇',
-          description: '内置 3,000 个日语 N5–N3 高频常用词，完成当日练习后次日自动更新',
-          poolAssetPath: WordPoolService.japaneseCommonAsset,
-          poolTotalCount: 3000,
-          dailyAutoUpdate: true,
-          dailyBatchSize: 20,
-          poolReleasedCount: existingCards.length,
-          currentBatchDateKey: today,
-          currentBatchCardIds: existingCards.map((c) => c.id).toList(),
-          lastBatchCompletedDateKey: allReviewed ? today : null,
-          updatedAt: now,
-        );
+  /// 清理过时的 V1/V2/V3/V5 迁移，统一由 V6 迁移直接切换为 CEFR A1 词库
+  /// V6 平滑升级：清空学习模块所有旧词库并记录删除墓碑（同步到飞牛云后多设备一并清理，不会回弹），
+  /// 替换为 Gemini 定制 1,000 词「CEFR A1（零基础生存）」每日自动更新词库（保留用户每日词数、云同步与 AI 设置）
+  Future<void> _migrateToV6CefrA1Only() async {
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    for (final d in _decks) {
+      if (d.id != SeedData.cefrA1DeckId) {
+        _deletedDecks[d.id] = nowMs;
+      }
+    }
+    for (final c in _cards) {
+      if (c.deckId != SeedData.cefrA1DeckId) {
+        _deletedCards[c.id] = nowMs;
       }
     }
 
-    // 若用户未手动删除过且尚无「常见英语词组与短语」词库，自动补入
-    final hasPhrasesDeck = _decks.any((d) => d.id == SeedPhrases.deckId);
-    if (!hasPhrasesDeck && !_deletedDecks.containsKey(SeedPhrases.deckId)) {
-      final seedPhrasesDeck = SeedData.buildDecks()
-          .firstWhere((d) => d.id == SeedPhrases.deckId);
-      _decks.insert(min(1, _decks.length), seedPhrasesDeck);
-      _cards.addAll(SeedPhrases.buildCards());
+    final batchSize = _settings.dailyGoal.clamp(1, 200);
+    _decks = SeedData.buildDecks(dailyBatchSize: batchSize);
+    _cards = [];
+    _deletedDecks.remove(SeedData.cefrA1DeckId);
+
+    await _releaseInitialPoolBatches();
+    _dailyUpdateBanner =
+        '🎉 已切换至专属词库《${SeedData.cefrA1DeckName}》（共 1,000 词），今日首批已就绪！';
+    await _persistAll();
+    _scheduleAutoSync();
+  }
+
+  /// V7 平滑刷新：保留已有学习进度，为 CEFR A1 已释放卡片同步最新的全量自然拼读拆分并清除预填【AI助记】笔记；
+  /// 若本批尚未开始学习，则按 CSV 原顺序重新对齐首批词汇
+  Future<void> _migrateToV7RefreshCefrA1Cards() async {
+    final deckIdx = _decks.indexWhere((d) => d.id == SeedData.cefrA1DeckId);
+    if (deckIdx == -1) return;
+
+    final pool = await _wordPool.loadPool(WordPoolService.cefrA1Asset);
+    final byWord = {
+      for (final e in pool) e.word.trim().toLowerCase(): e,
+    };
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    final deckCards = cardsInDeck(SeedData.cefrA1DeckId);
+    final allUnstudied =
+        deckCards.isNotEmpty && deckCards.every((c) => c.lastReviewedAt == null);
+
+    if (allUnstudied) {
+      // 尚未学过任何一张时，直接按 CSV 原顺序重新切片，保证从第 1 词 lunch 开始严格有序
+      final oldIds = deckCards.map((c) => c.id).toSet();
+      _cards.removeWhere((c) => oldIds.contains(c.id));
+      for (final oid in oldIds) {
+        _deletedCards[oid] = nowMs;
+      }
+      _decks[deckIdx] = _decks[deckIdx].copyWith(
+        poolReleasedCount: 0,
+        currentBatchCardIds: const [],
+        clearLastBatchCompletedDateKey: true,
+        updatedAt: nowMs,
+      );
+      await _releaseInitialPoolBatches();
+      for (final c in cardsInDeck(SeedData.cefrA1DeckId)) {
+        _deletedCards.remove(c.id);
+      }
+    } else {
+      for (int i = 0; i < _cards.length; i++) {
+        final c = _cards[i];
+        if (c.deckId != SeedData.cefrA1DeckId) continue;
+        final entry = byWord[c.word.trim().toLowerCase()];
+        if (entry == null) continue;
+        final clearImportedNote = c.note.trim().startsWith('【AI助记】');
+        _cards[i] = c.copyWith(
+          segments: entry.segments,
+          note: clearImportedNote ? '' : c.note,
+        );
+      }
     }
 
     await _persistAll();
-  }
-
-  /// V2 -> V3 平滑升级：将「常见英语词组与短语」接入 1,000 词组离线词池并开启每日自动更新
-  Future<void> _migrateFromV2ToV3() async {
-    final today = StudyDateUtils.todayKey();
-    final now = DateTime.now().millisecondsSinceEpoch;
-    bool changed = false;
-
-    for (int i = 0; i < _decks.length; i++) {
-      final d = _decks[i];
-      if (d.id == SeedPhrases.deckId && !d.hasWordPool) {
-        final existingCards = cardsInDeck(d.id);
-        final batchSize = _settings.dailyGoal.clamp(1, 200);
-        final allReviewed = existingCards.isNotEmpty &&
-            existingCards.every((c) => c.lastReviewedAt != null);
-        _decks[i] = d.copyWith(
-          description: '内置 1,000 组常见英语短语与搭配，完成当日练习后次日自动更新下一批',
-          poolAssetPath: WordPoolService.englishPhrasesAsset,
-          poolTotalCount: 1000,
-          dailyAutoUpdate: true,
-          dailyBatchSize: batchSize,
-          poolReleasedCount: existingCards.length,
-          currentBatchDateKey: today,
-          currentBatchCardIds: existingCards.map((c) => c.id).toList(),
-          lastBatchCompletedDateKey: allReviewed ? today : null,
-          updatedAt: now,
-        );
-        changed = true;
-      }
-    }
-
-    if (changed) {
-      await _persistAll();
-    }
-  }
-
-  /// V5 平滑升级：更名并扩容「英语常见单词 (8000词)」与「英语常见短语 (2000组)」，彻底打散随机排布到每日
-  Future<void> _migrateToV5ShuffledPools() async {
-    final now = DateTime.now().millisecondsSinceEpoch;
-    bool changed = false;
-
-    for (int i = 0; i < _decks.length; i++) {
-      final d = _decks[i];
-      if (d.id == 'deck_en_core') {
-        _decks[i] = d.copyWith(
-          name: '英语常见单词',
-          description: '内置 8,000 个英语常见单词（高考/四六级/日常高频全覆盖），全库打散随机排布到每日',
-          poolAssetPath: WordPoolService.english6000Asset,
-          poolTotalCount: 8000,
-          updatedAt: now,
-        );
-        changed = true;
-      } else if (d.id == SeedPhrases.deckId) {
-        _decks[i] = d.copyWith(
-          name: '英语常见短语',
-          description: '内置 2,000 组英语常见短语与搭配（高考/四六级/日常口语），全库打散随机排布到每日',
-          poolAssetPath: WordPoolService.englishPhrasesAsset,
-          poolTotalCount: 2000,
-          updatedAt: now,
-        );
-        changed = true;
-      }
-    }
-
-    if (changed) {
-      await _persistAll();
-    }
+    _scheduleAutoSync();
   }
 
   /// 为绑定了离线词池且尚未释放任何批次的词库，释放第 1 天首批新词
@@ -343,6 +311,7 @@ class VocabStore extends ChangeNotifier {
           startIndex: 0,
           count: deck.dailyBatchSize,
           existingWordsLower: existingWords,
+          randomOrder: deck.poolAssetPath != WordPoolService.cefrA1Asset,
         );
         if (sliced.cards.isNotEmpty) {
           _cards.addAll(sliced.cards);
@@ -404,8 +373,12 @@ class VocabStore extends ChangeNotifier {
           startIndex: deck.poolReleasedCount,
           count: deck.dailyBatchSize,
           existingWordsLower: existingWords,
+          randomOrder: deck.poolAssetPath != WordPoolService.cefrA1Asset,
         );
         if (sliced.cards.isNotEmpty) {
+          for (final c in sliced.cards) {
+            _deletedCards.remove(c.id);
+          }
           _cards.insertAll(0, sliced.cards);
           _decks[i] = deck.copyWith(
             poolTotalCount: sliced.totalCount,
@@ -812,9 +785,17 @@ class VocabStore extends ChangeNotifier {
         startIndex: deck.poolReleasedCount,
         count: need,
         existingWordsLower: existingWords,
+        randomOrder: deck.poolAssetPath != WordPoolService.cefrA1Asset,
       );
       if (sliced.cards.isNotEmpty) {
-        _cards.insertAll(0, sliced.cards);
+        for (final c in sliced.cards) {
+          _deletedCards.remove(c.id);
+        }
+        if (deck.poolAssetPath == WordPoolService.cefrA1Asset) {
+          _cards.addAll(sliced.cards);
+        } else {
+          _cards.insertAll(0, sliced.cards);
+        }
         _decks[deckIdx] = deck.copyWith(
           poolTotalCount: sliced.totalCount,
           poolReleasedCount: sliced.nextIndex,
@@ -1374,20 +1355,78 @@ class VocabStore extends ChangeNotifier {
     VocabCard card, {
     EnglishAccent? accentOverride,
   }) {
+    final accent = accentOverride ?? _settings.englishAccent;
     final locale = resolveLocaleForCard(card, accentOverride: accentOverride);
-    return _tts.speak(
-      card.word,
-      locale: locale,
-      speechRate: _settings.speechRate,
-    );
+    if (locale.toLowerCase().startsWith('en')) {
+      return _tts.speak(
+        card.word,
+        locale: locale,
+        speechRate: (_settings.speechRate * accent.rateScale).clamp(0.25, 0.85),
+        pitch: accent.pitch,
+        preferredVoices: accent.preferredVoices,
+        voiceKey: 'en:${accent.code}',
+      );
+    }
+    return speakText(card.word, locale: locale);
   }
 
-  /// 通用语音朗读（供查词页与翻译页播报任意源文或译文）
-  Future<bool> speakText(String text, {required String locale}) {
+  /// 通用语音朗读（日语优先播放所选离线神经网络声库 Nanami/软糯甜声/Keita，词表外长句或英语按所选声线风格走 TTS）
+  Future<bool> speakText(
+    String text, {
+    required String locale,
+    double? rate,
+  }) async {
+    final lower = locale.toLowerCase();
+    if (lower.startsWith('ja')) {
+      final jaStyle = _settings.japaneseVoice;
+      final isSlow = rate != null && rate < 0.42;
+      final playedOffline = await _jaAudio.playIfAvailable(
+        text,
+        assetFolder: jaStyle.assetFolder,
+        slow: isSlow,
+      );
+      if (playedOffline) {
+        return true;
+      }
+      final preferredJa = jaStyle == JapaneseVoiceStyle.keita
+          ? const ['keita', 'ichiro', 'otoya', 'male']
+          : const [
+              'nanami',
+              'shiori',
+              'mayu',
+              'aoi',
+              'kyoko',
+              'o-ren',
+              'haruka',
+              'sayaka',
+              'female',
+            ];
+      return _tts.speak(
+        text,
+        locale: locale,
+        speechRate:
+            ((rate ?? _settings.speechRate) * jaStyle.ttsRateScale).clamp(0.25, 0.85),
+        pitch: jaStyle.ttsPitch,
+        preferredVoices: preferredJa,
+        voiceKey: 'ja:${jaStyle.code}',
+      );
+    }
+    if (lower.startsWith('en')) {
+      final accent = _settings.englishAccent;
+      return _tts.speak(
+        text,
+        locale: locale,
+        speechRate:
+            ((rate ?? _settings.speechRate) * accent.rateScale).clamp(0.25, 0.85),
+        pitch: accent.pitch,
+        preferredVoices: accent.preferredVoices,
+        voiceKey: 'en:${accent.code}',
+      );
+    }
     return _tts.speak(
       text,
       locale: locale,
-      speechRate: _settings.speechRate,
+      speechRate: rate ?? _settings.speechRate,
     );
   }
 
@@ -1853,6 +1892,63 @@ class VocabStore extends ChangeNotifier {
     _scheduleAutoSync();
   }
 
+  /// 重置「今日复习统计」：将今日已复习数/正确率/进度环清零；
+  /// 当 [resetBatchCards] 为 true 时，同步将所有今日计划词库的本批新词重置为未学，并清空今日测验通关标记
+  Future<void> resetTodayProgress({
+    bool resetBatchCards = true,
+    DateTime? now,
+  }) async {
+    final currentNow = now ?? DateTime.now();
+    final todayKey = StudyDateUtils.todayKey(currentNow);
+    final nowMs = currentNow.millisecondsSinceEpoch;
+
+    _stats.remove(todayKey);
+
+    if (resetBatchCards) {
+      final batchCardIds = <String>{};
+      for (int i = 0; i < _decks.length; i++) {
+        final d = _decks[i];
+        if (!d.dailyAutoUpdate && d.hasWordPool) continue;
+        if (d.currentBatchCardIds.isNotEmpty) {
+          batchCardIds.addAll(d.currentBatchCardIds);
+        }
+        _decks[i] = d.copyWith(
+          clearLastBatchCompletedDateKey: true,
+          clearLastChoiceQuizCompletedBatchDateKey: true,
+          clearLastSpellingQuizCompletedBatchDateKey: true,
+          updatedAt: nowMs,
+        );
+      }
+
+      if (batchCardIds.isNotEmpty) {
+        _cards = _cards.map((c) {
+          if (!batchCardIds.contains(c.id)) return c;
+          return c.copyWith(
+            repetitions: 0,
+            intervalDays: 0,
+            easeFactor: Sm2Service.defaultEaseFactor,
+            nextReviewAt: nowMs,
+            clearLastReviewedAt: true,
+            correctCount: 0,
+            lapseCount: 0,
+            mistakeConsecutiveCorrect: 0,
+            clearLastMistakeAt: true,
+            clearLastMistakeVerifyAt: true,
+            mistakeCleared: false,
+          );
+        }).toList();
+      }
+    }
+
+    notifyListeners();
+    await Future.wait([
+      _storage.saveStats(_stats),
+      if (resetBatchCards) _storage.saveDecks(_decks),
+      if (resetBatchCards) _storage.saveCards(_cards),
+    ]);
+    _scheduleAutoSync();
+  }
+
   // ===================== 多设备云端同步 =====================
 
   Future<void> updateSyncConfig(CloudSyncConfig next) async {
@@ -1993,18 +2089,12 @@ class VocabStore extends ChangeNotifier {
     return '导入完成：新增 $addedCards 张新卡片（自动跳过重复词条）';
   }
 
-  /// 手动补充或恢复已被删除的内置词库（不影响用户自定义词库与现有学习进度）
+  /// 手动补充或恢复内置词库「CEFR A1（零基础生存）」（不影响用户自定义词库与现有学习进度）
   Future<String> restoreBuiltInDecks() async {
-    final seedDecks = SeedData.buildDecks();
-    final seedCards = SeedData.buildCards()
-        .where((c) =>
-            c.deckId != 'deck_en_core' &&
-            c.deckId != SeedPhrases.deckId &&
-            c.deckId != 'deck_ja_n5n4')
-        .toList();
-
+    final seedDecks = SeedData.buildDecks(
+      dailyBatchSize: _settings.dailyGoal.clamp(1, 200),
+    );
     int restoredDecks = 0;
-    int restoredCards = 0;
 
     final deckIds = _decks.map((d) => d.id).toSet();
     for (final d in seedDecks) {
@@ -2015,23 +2105,13 @@ class VocabStore extends ChangeNotifier {
       }
     }
 
-    final existingWordKeys = _cards
-        .map((c) => '${c.deckId}::${c.word.trim().toLowerCase()}')
-        .toSet();
-    for (final c in seedCards) {
-      final key = '${c.deckId}::${c.word.trim().toLowerCase()}';
-      if (!existingWordKeys.contains(key)) {
-        _cards.add(c);
-        existingWordKeys.add(key);
-        restoredCards += 1;
-      }
-    }
-
     await _releaseInitialPoolBatches();
     notifyListeners();
     await _persistAll();
     _scheduleAutoSync();
-    return '已恢复 $restoredDecks 个内置词库并补充 $restoredCards 张卡片';
+    return restoredDecks > 0
+        ? '已恢复内置词库《${SeedData.cefrA1DeckName}》'
+        : '内置词库《${SeedData.cefrA1DeckName}》已在列表中';
   }
 
   // ===================== Gemini AI 与客户端联动状态 =====================
@@ -2062,15 +2142,234 @@ class VocabStore extends ChangeNotifier {
     await _storage.saveTutorHistory(_tutorMessages);
   }
 
+  Future<void> appendJaTutorMessage(AiTutorMessage msg) async {
+    _jaTutorMessages = [..._jaTutorMessages, msg];
+    if (_jaTutorMessages.length > 40) {
+      _jaTutorMessages =
+          _jaTutorMessages.sublist(_jaTutorMessages.length - 40);
+    }
+    notifyListeners();
+    await _storage.saveJaTutorHistory(_jaTutorMessages);
+  }
+
+  Future<void> clearJaTutorHistory() async {
+    _jaTutorMessages = [];
+    notifyListeners();
+    await _storage.saveJaTutorHistory(_jaTutorMessages);
+  }
+
   /// 切换五十音假名「已掌握」打卡状态
   Future<void> toggleMasteredKana(String hiragana) async {
     final next = Set<String>.from(_masteredKana);
-    if (!next.add(hiragana)) {
+    final isNowMastered = next.add(hiragana);
+    if (!isNowMastered) {
       next.remove(hiragana);
     }
     _masteredKana = next;
+    final nextKanaStatus = Map<String, String>.from(_jaProgress.kanaStatus);
+    nextKanaStatus[hiragana] = isNowMastered
+        ? JaMasteryStatus.mastered.code
+        : JaMasteryStatus.unlearned.code;
+    _jaProgress = _jaProgress.copyWith(kanaStatus: nextKanaStatus);
     notifyListeners();
-    await _storage.saveMasteredKana(_masteredKana);
+    await Future.wait([
+      _storage.saveMasteredKana(_masteredKana),
+      _storage.saveJaProgress(_jaProgress),
+    ]);
+  }
+
+  /// 日语专属：设置某个五十音清音的三态打卡状态（未学习 / 记忆中 / 已掌握），完全独立于英语统计
+  Future<void> setJaKanaStatus(
+    String hiragana,
+    JaMasteryStatus status, {
+    bool countInTodayStat = false,
+  }) async {
+    final nextKanaStatus = Map<String, String>.from(_jaProgress.kanaStatus);
+    nextKanaStatus[hiragana] = status.code;
+
+    final nextMastered = Set<String>.from(_masteredKana);
+    if (status == JaMasteryStatus.mastered) {
+      nextMastered.add(hiragana);
+    } else {
+      nextMastered.remove(hiragana);
+    }
+    _masteredKana = nextMastered;
+
+    Map<String, DailyStudyStat> nextStats = _jaProgress.dailyStats;
+    if (countInTodayStat) {
+      final todayKey = StudyDateUtils.todayKey();
+      final oldStat =
+          _jaProgress.dailyStats[todayKey] ?? DailyStudyStat(dateKey: todayKey);
+      nextStats = Map<String, DailyStudyStat>.from(_jaProgress.dailyStats);
+      nextStats[todayKey] = oldStat.copyWith(
+        reviewedCount: oldStat.reviewedCount + 1,
+        correctCount: oldStat.correctCount +
+            (status == JaMasteryStatus.mastered ? 1 : 0),
+      );
+    }
+
+    _jaProgress = _jaProgress.copyWith(
+      kanaStatus: nextKanaStatus,
+      dailyStats: nextStats,
+    );
+    notifyListeners();
+    await Future.wait([
+      _storage.saveMasteredKana(_masteredKana),
+      _storage.saveJaProgress(_jaProgress),
+    ]);
+  }
+
+  /// 日语专属：在 200 必背词中记录一次翻卡/测验复习并独立累加日语今日统计
+  Future<void> recordJaWordReview({
+    required int wordId,
+    required JaMasteryStatus status,
+    required bool isCorrect,
+    DateTime? now,
+  }) async {
+    final todayKey = StudyDateUtils.todayKey(now);
+    final oldStat =
+        _jaProgress.dailyStats[todayKey] ?? DailyStudyStat(dateKey: todayKey);
+    final wasUnlearned =
+        _jaProgress.statusOfWord(wordId) == JaMasteryStatus.unlearned;
+
+    final nextWordStatus = Map<int, String>.from(_jaProgress.wordStatus);
+    nextWordStatus[wordId] = status.code;
+
+    final nextCounts = Map<int, int>.from(_jaProgress.wordReviewCount);
+    nextCounts[wordId] = (nextCounts[wordId] ?? 0) + 1;
+
+    final nextStats = Map<String, DailyStudyStat>.from(_jaProgress.dailyStats);
+    nextStats[todayKey] = oldStat.copyWith(
+      reviewedCount: oldStat.reviewedCount + 1,
+      newLearnedCount: oldStat.newLearnedCount + (wasUnlearned ? 1 : 0),
+      correctCount: oldStat.correctCount + (isCorrect ? 1 : 0),
+    );
+
+    _jaProgress = _jaProgress.copyWith(
+      wordStatus: nextWordStatus,
+      wordReviewCount: nextCounts,
+      dailyStats: nextStats,
+    );
+    notifyListeners();
+    await _storage.saveJaProgress(_jaProgress);
+  }
+
+  /// 日语专属：撤回刚刚在 200 必背词翻卡中的一次误触打卡
+  Future<void> undoJaWordReview({
+    required int wordId,
+    required JaMasteryStatus previousStatus,
+    required int previousReviewCount,
+    required bool wasUnlearned,
+    required bool wasCorrect,
+    DateTime? now,
+  }) async {
+    final todayKey = StudyDateUtils.todayKey(now);
+    final nextWordStatus = Map<int, String>.from(_jaProgress.wordStatus);
+    nextWordStatus[wordId] = previousStatus.code;
+
+    final nextCounts = Map<int, int>.from(_jaProgress.wordReviewCount);
+    nextCounts[wordId] = max(0, previousReviewCount);
+
+    final nextStats = Map<String, DailyStudyStat>.from(_jaProgress.dailyStats);
+    final oldStat = nextStats[todayKey];
+    if (oldStat != null) {
+      nextStats[todayKey] = oldStat.copyWith(
+        reviewedCount: max(0, oldStat.reviewedCount - 1),
+        newLearnedCount:
+            max(0, oldStat.newLearnedCount - (wasUnlearned ? 1 : 0)),
+        correctCount: max(0, oldStat.correctCount - (wasCorrect ? 1 : 0)),
+      );
+    }
+
+    _jaProgress = _jaProgress.copyWith(
+      wordStatus: nextWordStatus,
+      wordReviewCount: nextCounts,
+      dailyStats: nextStats,
+    );
+    notifyListeners();
+    await _storage.saveJaProgress(_jaProgress);
+  }
+
+  /// 日语专属：手动切换 200 必背词掌握状态（未学习 / 记忆中 / 已掌握）
+  Future<void> setJaWordStatus(int wordId, JaMasteryStatus status) async {
+    final nextWordStatus = Map<int, String>.from(_jaProgress.wordStatus);
+    nextWordStatus[wordId] = status.code;
+    _jaProgress = _jaProgress.copyWith(wordStatus: nextWordStatus);
+    notifyListeners();
+    await _storage.saveJaProgress(_jaProgress);
+  }
+
+  /// 日语专属：保存 200 必背词个人易错笔记
+  Future<void> setJaWordNote(int wordId, String note) async {
+    final nextNotes = Map<int, String>.from(_jaProgress.wordNotes);
+    final trimmed = note.trim();
+    if (trimmed.isEmpty) {
+      nextNotes.remove(wordId);
+    } else {
+      nextNotes[wordId] = trimmed;
+    }
+    _jaProgress = _jaProgress.copyWith(wordNotes: nextNotes);
+    notifyListeners();
+    await _storage.saveJaProgress(_jaProgress);
+  }
+
+  /// 日语专属：独立设置每日日语目标词数（完全不影响英语 dailyGoal）
+  Future<void> setJaDailyGoal(int goal) async {
+    _jaProgress = _jaProgress.copyWith(dailyGoal: goal.clamp(5, 200));
+    notifyListeners();
+    await _storage.saveJaProgress(_jaProgress);
+  }
+
+  /// 日语专属：切换翻卡正面是否隐藏罗马音（尽早丢罗马音）
+  Future<void> setJaHideRomaji(bool hide) async {
+    _jaProgress = _jaProgress.copyWith(hideRomaji: hide);
+    notifyListeners();
+    await _storage.saveJaProgress(_jaProgress);
+  }
+
+  /// 日语专属：重置今日日语统计（可选连同清空指定天或全部日语打卡，完全不影响英语板块）
+  Future<void> resetJaProgress({
+    bool resetTodayStatOnly = true,
+    bool resetAllWords = false,
+    bool resetAllKana = false,
+    List<int>? resetWordIds,
+    DateTime? now,
+  }) async {
+    final todayKey = StudyDateUtils.todayKey(now);
+    final nextStats = Map<String, DailyStudyStat>.from(_jaProgress.dailyStats);
+    nextStats.remove(todayKey);
+
+    var nextWordStatus = Map<int, String>.from(_jaProgress.wordStatus);
+    var nextWordCounts = Map<int, int>.from(_jaProgress.wordReviewCount);
+    var nextKanaStatus = Map<String, String>.from(_jaProgress.kanaStatus);
+
+    if (!resetTodayStatOnly) {
+      if (resetAllWords) {
+        nextWordStatus = {};
+        nextWordCounts = {};
+      } else if (resetWordIds != null) {
+        for (final id in resetWordIds) {
+          nextWordStatus.remove(id);
+          nextWordCounts.remove(id);
+        }
+      }
+      if (resetAllKana) {
+        nextKanaStatus = {};
+        _masteredKana = {};
+      }
+    }
+
+    _jaProgress = _jaProgress.copyWith(
+      dailyStats: nextStats,
+      wordStatus: nextWordStatus,
+      wordReviewCount: nextWordCounts,
+      kanaStatus: nextKanaStatus,
+    );
+    notifyListeners();
+    await Future.wait([
+      _storage.saveJaProgress(_jaProgress),
+      if (resetAllKana) _storage.saveMasteredKana(_masteredKana),
+    ]);
   }
 
   /// 一键把 Gemini 助记内容追加保存到指定卡片的「记忆笔记」中（永久离线可见）
@@ -2215,6 +2514,7 @@ class VocabStore extends ChangeNotifier {
   void dispose() {
     _autoSyncDebounce?.cancel();
     _ipaAudio.dispose();
+    _jaAudio.dispose();
     super.dispose();
   }
 }

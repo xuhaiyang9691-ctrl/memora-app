@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'screens/ai_tutor_screen.dart';
 import 'screens/dictionary_screen.dart';
 import 'screens/home_screen.dart';
+import 'screens/japanese_hub_screen.dart';
 import 'screens/translate_screen.dart';
 import 'services/native_bridge_channel.dart';
 import 'state/app_scope.dart';
@@ -136,7 +137,7 @@ class _SplashView extends StatelessWidget {
   }
 }
 
-/// 底部 4 Tab 极简导航主壳（学习、查词、翻译、AI外教；词库已整合至学习页右上角 + 号及最下方集成入口）
+/// 底部 5 Tab 极简导航主壳（英语、日语、查词、翻译、AI外教；英语与日语完全独立双轨学习）
 class MainNavigationShell extends StatefulWidget {
   const MainNavigationShell({super.key});
 
@@ -149,6 +150,7 @@ class _MainNavigationShellState extends State<MainNavigationShell> {
 
   static const _pages = [
     HomeScreen(),
+    JapaneseHubScreen(),
     DictionaryScreen(),
     TranslateScreen(),
     AiTutorScreen(),
@@ -182,9 +184,14 @@ class _MainNavigationShellState extends State<MainNavigationShell> {
         onDestinationSelected: (idx) => setState(() => _currentIndex = idx),
         destinations: const [
           NavigationDestination(
-            icon: Icon(Icons.home_outlined),
-            selectedIcon: Icon(Icons.home_rounded),
-            label: '学习',
+            icon: Icon(Icons.menu_book_outlined),
+            selectedIcon: Icon(Icons.menu_book_rounded),
+            label: '英语',
+          ),
+          NavigationDestination(
+            icon: Icon(Icons.local_florist_outlined),
+            selectedIcon: Icon(Icons.local_florist_rounded),
+            label: '日语',
           ),
           NavigationDestination(
             icon: Icon(Icons.search_outlined),

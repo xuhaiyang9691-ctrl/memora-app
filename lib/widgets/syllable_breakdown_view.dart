@@ -78,7 +78,22 @@ class _SyllableBreakdownViewState extends State<SyllableBreakdownView> {
     });
   }
 
-  /// 点击上方彩色拆分块：完全独立，直接读出该拆分块本身（不串播下方单音标）
+  static const Set<String> _ipaVowels = {
+    'eɪ', 'aɪ', 'ɔɪ', 'aʊ', 'əʊ', 'oʊ', 'ɪə', 'eə', 'ɛə', 'ʊə',
+    'iː', 'ɑː', 'ɔː', 'uː', 'ɜː', 'ɝ', 'ɚ',
+    'ɪ', 'i', 'e', 'ɛ', 'æ', 'ɒ', 'ɑ', 'ɔ', 'o', 'a', 'ʊ', 'u', 'ʌ', 'ə', 'ɜ',
+  };
+
+  /// 纯辅音首尾块（如 l / br / ph / ch / str / gg / ble）或单音素元音块（如 e / y / ea / oi）
+  /// 直接播放对应 IPA 离线真人自然拼读音，避免英文 TTS 误读成字母名称（如把 ph 念成 pee-aitch）
+  bool _shouldUseIpaAudioForSegment(List<IpaSymbolToken> segTokens) {
+    final playable = segTokens.where((t) => t.isPlayable).toList();
+    if (playable.isEmpty) return false;
+    if (playable.length == 1) return true;
+    return !playable.any((t) => _ipaVowels.contains(t.display));
+  }
+
+  /// 点击上方彩色拆分块：完全独立，直接读出该拆分块本身（不串播下方单音标高亮）
   Future<void> _onTapSegment(
     int segIdx,
     PhonicsSegment seg,
@@ -90,14 +105,21 @@ class _SyllableBreakdownViewState extends State<SyllableBreakdownView> {
       return;
     }
 
-    await store.ipaAudio.stop();
+    await store.stopSpeaking();
     setState(() {
       _isSpellingOut = false;
       _activeSegmentIndex = segIdx; // 只高亮上方当前拆分块，与下方音标互不干扰
       _activeTokenKey = null;
     });
 
-    await store.speakSyllable(seg.letters, widget.card);
+    if (_shouldUseIpaAudioForSegment(segTokens)) {
+      await store.ipaAudio.playTokenSequence(
+        segTokens,
+        gap: const Duration(milliseconds: 25),
+      );
+    } else {
+      await store.speakSyllable(seg.letters, widget.card);
+    }
 
     Future.delayed(const Duration(milliseconds: 520), () {
       if (mounted && _activeSegmentIndex == segIdx && !_isSpellingOut) {
@@ -139,11 +161,20 @@ class _SyllableBreakdownViewState extends State<SyllableBreakdownView> {
             _activeSegmentIndex = s;
             _activeTokenKey = null;
           });
-          await store.speakSyllable(
-            segments[s].letters,
-            widget.card,
-            wait: true,
-          );
+          final segTokens =
+              s < segTokenLists.length ? segTokenLists[s] : const <IpaSymbolToken>[];
+          if (_shouldUseIpaAudioForSegment(segTokens)) {
+            await store.ipaAudio.playTokenSequence(
+              segTokens,
+              gap: const Duration(milliseconds: 25),
+            );
+          } else {
+            await store.speakSyllable(
+              segments[s].letters,
+              widget.card,
+              wait: true,
+            );
+          }
           await Future<void>.delayed(const Duration(milliseconds: 120));
         }
       }

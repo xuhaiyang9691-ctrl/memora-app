@@ -39,9 +39,14 @@ enum AiProviderPreset {
     badge: '官方直连',
     protocol: AiProtocol.gemini,
     defaultBaseUrl: 'https://generativelanguage.googleapis.com',
-    defaultModel: 'gemini-2.5-flash',
-    recommendedModels: ['gemini-2.5-flash', 'gemini-2.5-pro', 'gemini-2.0-flash'],
-    keyHint: 'AIzaSy...',
+    defaultModel: 'gemini-3.5-flash-lite',
+    recommendedModels: [
+      'gemini-3.5-flash-lite',
+      'gemini-3.5-flash',
+      'gemini-3.5-pro',
+      'gemini-2.5-flash',
+    ],
+    keyHint: 'AIzaSy... / AQ...',
     keyGuideUrl: 'https://aistudio.google.com/apikey',
     keyGuideSteps:
         '1. 开启代理，用 Google 账号打开 aistudio.google.com/apikey\n'
@@ -143,12 +148,13 @@ enum GeminiBridgeMode {
 class AiConfig {
   static const String defaultGeminiBaseUrl =
       'https://generativelanguage.googleapis.com';
-  static const String defaultGeminiModel = 'gemini-2.5-flash';
+  static const String defaultGeminiModel = 'gemini-3.5-flash-lite';
 
   static const List<String> recommendedGeminiModels = [
+    'gemini-3.5-flash-lite',
+    'gemini-3.5-flash',
+    'gemini-3.5-pro',
     'gemini-2.5-flash',
-    'gemini-2.5-pro',
-    'gemini-2.0-flash',
   ];
 
   final AiProviderPreset provider;

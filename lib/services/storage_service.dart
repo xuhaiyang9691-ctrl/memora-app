@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/ai_config.dart';
+import '../models/japanese_course.dart';
 import '../models/study_stats.dart';
 import '../models/sync_config.dart';
 import '../models/vocab_card.dart';
@@ -22,6 +23,8 @@ class StorageService {
   static const String _keyAiConfig = 'vocab_deck_ai_config_v4';
   static const String _keyTutorHistory = 'vocab_deck_tutor_history_v4';
   static const String _keyMasteredKana = 'vocab_deck_mastered_kana_v4';
+  static const String _keyJaProgress = 'vocab_deck_ja_progress_v1';
+  static const String _keyJaTutorHistory = 'vocab_deck_ja_tutor_history_v1';
 
   SharedPreferences? _prefs;
 
@@ -189,6 +192,41 @@ class StorageService {
   Future<void> saveMasteredKana(Set<String> mastered) async {
     final prefs = await _instance();
     await prefs.setStringList(_keyMasteredKana, mastered.toList());
+  }
+
+  Future<JaStudyProgress> loadJaProgress() async {
+    final prefs = await _instance();
+    final raw = prefs.getString(_keyJaProgress);
+    if (raw == null || raw.isEmpty) return const JaStudyProgress();
+    final decoded = jsonDecode(raw) as Map<String, dynamic>;
+    return JaStudyProgress.fromJson(decoded);
+  }
+
+  Future<void> saveJaProgress(JaStudyProgress progress) async {
+    final prefs = await _instance();
+    await prefs.setString(_keyJaProgress, jsonEncode(progress.toJson()));
+  }
+
+  Future<List<AiTutorMessage>> loadJaTutorHistory() async {
+    final prefs = await _instance();
+    final raw = prefs.getString(_keyJaTutorHistory);
+    if (raw == null || raw.isEmpty) return [];
+    final decoded = jsonDecode(raw) as List<dynamic>;
+    return decoded
+        .whereType<Map<String, dynamic>>()
+        .map(AiTutorMessage.fromJson)
+        .toList();
+  }
+
+  Future<void> saveJaTutorHistory(List<AiTutorMessage> messages) async {
+    final prefs = await _instance();
+    final trimmed = messages.length > 40
+        ? messages.sublist(messages.length - 40)
+        : messages;
+    await prefs.setString(
+      _keyJaTutorHistory,
+      jsonEncode(trimmed.map((e) => e.toJson()).toList()),
+    );
   }
 
   Future<Map<String, int>> _loadIntMap(String key) async {

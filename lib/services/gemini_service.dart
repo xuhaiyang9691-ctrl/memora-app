@@ -233,6 +233,92 @@ class GeminiService {
     );
   }
 
+  /// 能力 3B：日语专属「零基础 AI 助教」多轮对话（五十音纠音 / 200词造句 / 礼貌体情景对话 / 助词语法答疑）
+  Future<AiTutorMessage> chatAsJapaneseAssistant({
+    required AiConfig config,
+    required String modeTitle,
+    required String modeInstruction,
+    required List<AiTutorMessage> history,
+    required String userText,
+    List<String> learningJaWords = const [],
+  }) async {
+    _ensureConfig(config);
+    final wordsContext = learningJaWords.isEmpty
+        ? ''
+        : '\n用户近期正在学习的零基础日语 200 词参考：${learningJaWords.take(15).join("、")}。如果合适可自然融入 1~2 个帮助巩固。';
+
+    final systemPrompt = '''
+你是 Memora 专属「日语零基础 AI 助教」（帮助学习者从五十音零基础一路通关到 JLPT N5→N2）。
+当前助教模式：【$modeTitle】— $modeInstruction。$wordsContext
+教学风格要求：
+1. 讲解通俗友好，面向零基础，避免晦涩术语；
+2. 凡是出现日语句子或例词，务必使用自然的礼貌体（です / ます形），并在括号中附带平假名读音与罗马音（例如：ありがとう (arigatou)）；
+3. 请严格返回纯 JSON 对象（不要输出 Markdown 代码块），字段如下：
+{
+  "reply": "助教的主要回复内容（若是对话练习请用自然简短日语 1-3 句；若是发音/语法答疑请用清晰中文穿插日语例句）",
+  "translationZh": "若 reply 主体是日语，给出自然中文翻译；若 reply 本身已是中文答疑则留空字符串",
+  "correctionTip": "针对用户的日语表达纠错、发音嘴型提醒或易混避坑小贴士（没有则留空字符串）",
+  "vocabChips": [
+    {
+      "word": "本轮提到的 1-3 个高价值日语词（如 食べる）",
+      "phonetic": "平假名 + 罗马音（如 たべる / taberu）",
+      "partOfSpeech": "词性（如 一段动词 / な形容词）",
+      "meaning": "简洁中文释义",
+      "example": "简短礼貌体日语例句",
+      "exampleTranslation": "例句中文翻译"
+    }
+  ]
+}
+''';
+
+    final recent =
+        history.length > 8 ? history.sublist(history.length - 8) : history;
+    final turns = <({String role, String text})>[
+      for (final m in recent)
+        (role: m.isUser ? 'user' : 'model', text: m.text),
+      (role: 'user', text: userText),
+    ];
+
+    final raw = await _completeConversation(
+      config: config,
+      systemPrompt: systemPrompt,
+      turns: turns,
+      expectJson: true,
+      temperature: 0.65,
+      maxOutputTokens: 1100,
+    );
+
+    Map<String, dynamic> map;
+    try {
+      map = _decodeJsonObject(raw);
+    } catch (_) {
+      return AiTutorMessage(
+        id: 'ja_ai_${DateTime.now().millisecondsSinceEpoch}',
+        isUser: false,
+        text: raw.trim(),
+        createdAt: DateTime.now().millisecondsSinceEpoch,
+      );
+    }
+
+    final chips = ((map['vocabChips'] as List<dynamic>?) ?? const [])
+        .whereType<Map<String, dynamic>>()
+        .map(AiGeneratedCardItem.fromJson)
+        .where((e) => e.word.isNotEmpty && e.meaning.isNotEmpty)
+        .take(3)
+        .toList();
+
+    final replyText = (map['reply'] ?? '').toString().trim();
+    return AiTutorMessage(
+      id: 'ja_ai_${DateTime.now().millisecondsSinceEpoch}',
+      isUser: false,
+      text: replyText.isEmpty ? raw.trim() : replyText,
+      translationZh: (map['translationZh'] ?? '').toString().trim(),
+      correctionTip: (map['correctionTip'] ?? '').toString().trim(),
+      vocabChips: chips,
+      createdAt: DateTime.now().millisecondsSinceEpoch,
+    );
+  }
+
   /// 能力 4：AI 一键生成专属词库
   Future<List<AiGeneratedCardItem>> generateVocabDeck({
     required AiConfig config,

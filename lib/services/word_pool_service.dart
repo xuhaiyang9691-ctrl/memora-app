@@ -53,8 +53,9 @@ class WordPoolEntry {
   }
 }
 
-/// 离线海量词池按需加载服务（8000 英语常见单词乱序池 + 2000 英语常见短语乱序池 + 3000 日语词池）
+/// 离线海量词池按需加载服务（CEFR A1 1000 生存词库 + 查词/翻译用 8000 英语/2000 短语/3000 日语词池）
 class WordPoolService {
+  static const String cefrA1Asset = 'assets/vocab/cefr_a1_1000.json';
   static const String english6000Asset = 'assets/vocab/en_core_6000.json';
   static const String englishPhrasesAsset = 'assets/vocab/en_phrases_pool.json';
   static const String japaneseCommonAsset = 'assets/vocab/ja_common.json';
@@ -130,7 +131,9 @@ class WordPoolService {
       return (cards: result, nextIndex: nextCount, totalCount: total);
     }
 
-    int cursor = startIndex.clamp(0, total);
+    // 顺序模式（如 CEFR A1）：严格从词池第 1 条起按 CSV 原顺序扫描，跳过已释放词汇，
+    // 即使中途调小又调大每日词数也绝不跳词、绝不打乱顺序
+    int cursor = 0;
     while (cursor < total && result.length < count) {
       final entry = pool[cursor];
       final key = entry.word.trim().toLowerCase();
@@ -157,6 +160,8 @@ class WordPoolService {
       );
     }
 
-    return (cards: result, nextIndex: cursor, totalCount: total);
+    final nextCount =
+        (existingWordsLower.length + result.length).clamp(0, total);
+    return (cards: result, nextIndex: nextCount, totalCount: total);
   }
 }

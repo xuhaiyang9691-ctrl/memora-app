@@ -56,20 +56,134 @@ class DailyStudyStat {
   }
 }
 
-/// 英语发音口音偏好
+/// 英语发音口音与声线风格（6 档风格鲜明口音与声线，向下兼容旧版 en-US / en-GB）
 enum EnglishAccent {
-  us('en-US', '美式发音 (US)'),
-  uk('en-GB', '英式发音 (UK)');
+  us(
+    code: 'us_female',
+    locale: 'en-US',
+    label: '美式温柔女声 (US)',
+    pitch: 1.04,
+    rateScale: 1.0,
+    preferredVoices: ['ava', 'jenny', 'aria', 'samantha', 'zira', 'sfg', 'female'],
+  ),
+  usSweet(
+    code: 'us_sweet',
+    locale: 'en-US',
+    label: '美式轻柔慢语女声 (US)',
+    pitch: 1.12,
+    rateScale: 0.90,
+    preferredVoices: ['emma', 'ana', 'michelle', 'nicky', 'samantha', 'aria'],
+  ),
+  usMale(
+    code: 'us_male',
+    locale: 'en-US',
+    label: '美式磁性男声 (US)',
+    pitch: 0.90,
+    rateScale: 1.0,
+    preferredVoices: ['andrew', 'guy', 'brian', 'christopher', 'alex', 'david', 'iol', 'male'],
+  ),
+  uk(
+    code: 'uk_female',
+    locale: 'en-GB',
+    label: '英式优雅女声 (UK)',
+    pitch: 1.03,
+    rateScale: 1.0,
+    preferredVoices: ['sonia', 'libby', 'hollie', 'martha', 'hazel', 'serena', 'gba', 'female'],
+  ),
+  ukMale(
+    code: 'uk_male',
+    locale: 'en-GB',
+    label: '英式绅士男声 (UK)',
+    pitch: 0.90,
+    rateScale: 1.0,
+    preferredVoices: ['ryan', 'oliver', 'daniel', 'george', 'arthur', 'gbd', 'male'],
+  ),
+  au(
+    code: 'au_female',
+    locale: 'en-AU',
+    label: '澳式清甜女声 (AU)',
+    pitch: 1.05,
+    rateScale: 1.0,
+    preferredVoices: ['natasha', 'karen', 'catherine', 'aua', 'female'],
+  );
 
+  final String code;
   final String locale;
   final String label;
-  const EnglishAccent(this.locale, this.label);
+  final double pitch;
+  final double rateScale;
+  final List<String> preferredVoices;
 
-  static EnglishAccent fromLocale(String? locale) {
-    return EnglishAccent.values.firstWhere(
-      (e) => e.locale == locale,
-      orElse: () => EnglishAccent.us,
-    );
+  const EnglishAccent({
+    required this.code,
+    required this.locale,
+    required this.label,
+    required this.pitch,
+    required this.rateScale,
+    required this.preferredVoices,
+  });
+
+  static EnglishAccent fromLocale(String? raw) {
+    if (raw == null || raw.isEmpty) return EnglishAccent.us;
+    for (final e in EnglishAccent.values) {
+      if (e.code == raw) return e;
+    }
+    if (raw == 'en-GB') return EnglishAccent.uk;
+    if (raw == 'en-AU') return EnglishAccent.au;
+    return EnglishAccent.us;
+  }
+}
+
+/// 日语发音声线风格（内置 3 套离线神经网络高清声库 + 设备系统女声）
+enum JapaneseVoiceStyle {
+  nanami(
+    code: 'nanami',
+    label: '温柔甜美女声 · Nanami',
+    assetFolder: 'audio/ja',
+    ttsPitch: 1.06,
+    ttsRateScale: 0.96,
+  ),
+  sweet(
+    code: 'sweet',
+    label: '软糯轻柔甜声 · 娇柔慢语',
+    assetFolder: 'audio/ja_sweet',
+    ttsPitch: 1.15,
+    ttsRateScale: 0.88,
+  ),
+  keita(
+    code: 'keita',
+    label: '清爽标准男声 · Keita',
+    assetFolder: 'audio/ja_keita',
+    ttsPitch: 0.90,
+    ttsRateScale: 1.0,
+  ),
+  systemFemale(
+    code: 'system',
+    label: '设备内置日语女声 (TTS)',
+    assetFolder: null,
+    ttsPitch: 1.06,
+    ttsRateScale: 0.96,
+  );
+
+  final String code;
+  final String label;
+  final String? assetFolder;
+  final double ttsPitch;
+  final double ttsRateScale;
+
+  const JapaneseVoiceStyle({
+    required this.code,
+    required this.label,
+    required this.assetFolder,
+    required this.ttsPitch,
+    required this.ttsRateScale,
+  });
+
+  static JapaneseVoiceStyle fromCode(String? raw) {
+    for (final e in JapaneseVoiceStyle.values) {
+      if (e.code == raw) return e;
+    }
+    return JapaneseVoiceStyle.nanami;
   }
 }
 
@@ -78,8 +192,11 @@ class AppSettings {
   /// 每日学习目标（卡片数）
   final int dailyGoal;
 
-  /// 默认英语发音口音（美音 / 英音）
+  /// 默认英语发音口音与声线
   final EnglishAccent englishAccent;
+
+  /// 默认日语发音声线（离线神经网络多声线 + 系统 TTS）
+  final JapaneseVoiceStyle japaneseVoice;
 
   /// 语音朗读语速（0.3 ~ 0.8，flutter_tts 标准范围 0.5 为正常语速）
   final double speechRate;
@@ -99,6 +216,7 @@ class AppSettings {
   const AppSettings({
     this.dailyGoal = 20,
     this.englishAccent = EnglishAccent.us,
+    this.japaneseVoice = JapaneseVoiceStyle.nanami,
     this.speechRate = 0.48,
     this.autoPlayAudio = true,
     this.showPhonicsBreakdown = true,
@@ -109,6 +227,7 @@ class AppSettings {
   AppSettings copyWith({
     int? dailyGoal,
     EnglishAccent? englishAccent,
+    JapaneseVoiceStyle? japaneseVoice,
     double? speechRate,
     bool? autoPlayAudio,
     bool? showPhonicsBreakdown,
@@ -118,6 +237,7 @@ class AppSettings {
     return AppSettings(
       dailyGoal: dailyGoal ?? this.dailyGoal,
       englishAccent: englishAccent ?? this.englishAccent,
+      japaneseVoice: japaneseVoice ?? this.japaneseVoice,
       speechRate: speechRate ?? this.speechRate,
       autoPlayAudio: autoPlayAudio ?? this.autoPlayAudio,
       showPhonicsBreakdown: showPhonicsBreakdown ?? this.showPhonicsBreakdown,
@@ -130,7 +250,8 @@ class AppSettings {
   Map<String, dynamic> toJson() {
     return {
       'dailyGoal': dailyGoal,
-      'englishAccent': englishAccent.locale,
+      'englishAccent': englishAccent.code,
+      'japaneseVoice': japaneseVoice.code,
       'speechRate': speechRate,
       'autoPlayAudio': autoPlayAudio,
       'showPhonicsBreakdown': showPhonicsBreakdown,
@@ -149,6 +270,8 @@ class AppSettings {
     return AppSettings(
       dailyGoal: (json['dailyGoal'] as num?)?.toInt() ?? 20,
       englishAccent: EnglishAccent.fromLocale(json['englishAccent']?.toString()),
+      japaneseVoice:
+          JapaneseVoiceStyle.fromCode(json['japaneseVoice']?.toString()),
       speechRate: (json['speechRate'] as num?)?.toDouble() ?? 0.48,
       autoPlayAudio: json['autoPlayAudio'] != false,
       showPhonicsBreakdown: json['showPhonicsBreakdown'] != false,

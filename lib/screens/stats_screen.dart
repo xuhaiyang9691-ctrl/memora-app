@@ -357,25 +357,110 @@ class StatsScreen extends StatelessWidget {
                 const Divider(height: 1),
                 ListTile(
                   leading: const Icon(Icons.record_voice_over_rounded),
-                  title: const Text('英语默认发音口音'),
-                  trailing: DropdownButton<EnglishAccent>(
-                    value: settings.englishAccent,
-                    underline: const SizedBox.shrink(),
-                    items: EnglishAccent.values
-                        .map(
-                          (a) => DropdownMenuItem(
-                            value: a,
-                            child: Text(a.label),
-                          ),
-                        )
-                        .toList(),
-                    onChanged: (v) {
-                      if (v != null) {
-                        store.updateSettings(
-                          settings.copyWith(englishAccent: v),
-                        );
-                      }
-                    },
+                  title: const Text('英语发音口音与声线'),
+                  subtitle: Text(
+                    settings.englishAccent.label,
+                    style: const TextStyle(fontSize: 12),
+                  ),
+                  trailing: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      DropdownButton<EnglishAccent>(
+                        value: settings.englishAccent,
+                        underline: const SizedBox.shrink(),
+                        items: EnglishAccent.values
+                            .map(
+                              (a) => DropdownMenuItem(
+                                value: a,
+                                child: Text(
+                                  a.label,
+                                  style: const TextStyle(fontSize: 13),
+                                ),
+                              ),
+                            )
+                            .toList(),
+                        onChanged: (v) async {
+                          if (v != null) {
+                            await store.updateSettings(
+                              settings.copyWith(englishAccent: v),
+                            );
+                            await store.speakText(
+                              'Hello, welcome to Memora.',
+                              locale: v.locale,
+                            );
+                          }
+                        },
+                      ),
+                      IconButton(
+                        tooltip: '试听当前英语声线',
+                        visualDensity: VisualDensity.compact,
+                        onPressed: () => store.speakText(
+                          'Hello, welcome to Memora.',
+                          locale: settings.englishAccent.locale,
+                        ),
+                        icon: Icon(
+                          Icons.volume_up_rounded,
+                          size: 20,
+                          color: cs.primary,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const Divider(height: 1),
+                ListTile(
+                  leading: const Icon(
+                    Icons.local_florist_rounded,
+                    color: Color(0xFFE11D48),
+                  ),
+                  title: const Text('日语发音声线'),
+                  subtitle: Text(
+                    '${settings.japaneseVoice.label}（切换即试听）',
+                    style: const TextStyle(fontSize: 12),
+                  ),
+                  trailing: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      DropdownButton<JapaneseVoiceStyle>(
+                        value: settings.japaneseVoice,
+                        underline: const SizedBox.shrink(),
+                        items: JapaneseVoiceStyle.values
+                            .map(
+                              (v) => DropdownMenuItem(
+                                value: v,
+                                child: Text(
+                                  v.label,
+                                  style: const TextStyle(fontSize: 13),
+                                ),
+                              ),
+                            )
+                            .toList(),
+                        onChanged: (v) async {
+                          if (v != null) {
+                            await store.updateSettings(
+                              settings.copyWith(japaneseVoice: v),
+                            );
+                            await store.speakText(
+                              'ありがとう',
+                              locale: 'ja-JP',
+                            );
+                          }
+                        },
+                      ),
+                      IconButton(
+                        tooltip: '试听当前日语声线',
+                        visualDensity: VisualDensity.compact,
+                        onPressed: () => store.speakText(
+                          'ありがとう',
+                          locale: 'ja-JP',
+                        ),
+                        icon: const Icon(
+                          Icons.volume_up_rounded,
+                          size: 20,
+                          color: Color(0xFFE11D48),
+                        ),
+                      ),
+                    ],
                   ),
                 ),
                 const Divider(height: 1),

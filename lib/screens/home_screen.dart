@@ -143,6 +143,60 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
+  /// 首页顶部紫色卡片「重置今日」确认弹窗
+  Future<void> _confirmResetToday() async {
+    final choice = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Row(
+          children: [
+            Icon(Icons.restart_alt_rounded, color: AppTheme.warningColor),
+            SizedBox(width: 8),
+            Text('重置今日复习进度'),
+          ],
+        ),
+        content: const Text(
+          '手滑误触或想重新开始今天的背词？\n• 「重置今日统计与新词」：将今日已复习数、正确率、进度环归零，并把本批今日词全部恢复未学。\n• 「仅清零今日统计」：仅归零顶部今日复习次数与进度环，保留已学记录。',
+          style: TextStyle(fontSize: 13.5, height: 1.5),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('取消'),
+          ),
+          FilledButton.tonal(
+            onPressed: () => Navigator.of(ctx).pop('stats_only'),
+            child: const Text('仅清零今日统计'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(
+              backgroundColor: AppTheme.warningColor,
+            ),
+            onPressed: () => Navigator.of(ctx).pop('all_today'),
+            child: const Text('重置今日统计与新词'),
+          ),
+        ],
+      ),
+    );
+    if (!mounted || choice == null) return;
+    final store = AppScope.read(context);
+    if (choice == 'stats_only') {
+      await store.resetTodayProgress(resetBatchCards: false);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('已清零今日复习统计与进度环')),
+        );
+      }
+    } else if (choice == 'all_today') {
+      await store.resetTodayProgress(resetBatchCards: true);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('已重置今日复习统计与本批今日新词')),
+        );
+      }
+    }
+  }
+
   /// 校验每日闭环门禁：必须先完成今日翻卡学习，才能开启选词快测 / 拼写听写通关
   /// 支持在弹窗内直接自由勾选/移出今天不想学的词库（例如临时去掉日语）
   void _handleStartDailyQuiz({required bool isSpelling}) {
@@ -393,6 +447,57 @@ class _HomeScreenState extends State<HomeScreen> {
           physics: const AlwaysScrollableScrollPhysics(),
           padding: const EdgeInsets.fromLTRB(16, 6, 16, 28),
           children: [
+          // 英语学习频道标题栏（与日语学习统一风格）
+          Padding(
+            padding: const EdgeInsets.only(bottom: 12),
+            child: Row(
+              children: [
+                Container(
+                  width: 32,
+                  height: 32,
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF4F46E5),
+                    borderRadius: BorderRadius.circular(9),
+                  ),
+                  alignment: Alignment.center,
+                  child: const Text(
+                    'Aa',
+                    style: TextStyle(
+                      color: Colors.white,
+                      fontWeight: FontWeight.w900,
+                      fontSize: 15,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                const Text(
+                  '英语学习',
+                  style: TextStyle(
+                    fontWeight: FontWeight.w800,
+                    fontSize: 20,
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF4F46E5).withAlpha(24),
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: const Text(
+                    'CEFR A1',
+                    style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w800,
+                      color: Color(0xFF4F46E5),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+
           // 每日自动更新横幅通知
           if (store.dailyUpdateBanner != null) ...[
             Card(
@@ -479,29 +584,59 @@ class _HomeScreenState extends State<HomeScreen> {
                         ),
                       ),
                       const SizedBox(height: 14),
-                      FilledButton.icon(
-                        onPressed: () {
-                          Navigator.of(context).push(
-                            MaterialPageRoute<void>(
-                              builder: (_) => const FlashcardStudyScreen(
-                                title: '全库智能复习',
+                      Wrap(
+                        spacing: 10,
+                        runSpacing: 8,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          FilledButton.icon(
+                            onPressed: () {
+                              Navigator.of(context).push(
+                                MaterialPageRoute<void>(
+                                  builder: (_) => const FlashcardStudyScreen(
+                                    title: '全库智能复习',
+                                  ),
+                                ),
+                              );
+                            },
+                            style: FilledButton.styleFrom(
+                              backgroundColor: Colors.white,
+                              foregroundColor: const Color(0xFF4F46E5),
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 18,
+                                vertical: 10,
                               ),
                             ),
-                          );
-                        },
-                        style: FilledButton.styleFrom(
-                          backgroundColor: Colors.white,
-                          foregroundColor: const Color(0xFF4F46E5),
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 18,
-                            vertical: 10,
+                            icon: const Icon(Icons.play_arrow_rounded),
+                            label: Text(
+                              dueTotal > 0 ? '开始智能翻卡' : '巩固复习',
+                              style:
+                                  const TextStyle(fontWeight: FontWeight.w700),
+                            ),
                           ),
-                        ),
-                        icon: const Icon(Icons.play_arrow_rounded),
-                        label: Text(
-                          dueTotal > 0 ? '开始智能翻卡' : '巩固复习',
-                          style: const TextStyle(fontWeight: FontWeight.w700),
-                        ),
+                          OutlinedButton.icon(
+                            onPressed: _confirmResetToday,
+                            style: OutlinedButton.styleFrom(
+                              foregroundColor: Colors.white,
+                              backgroundColor: Colors.white.withAlpha(28),
+                              side: BorderSide(
+                                color: Colors.white.withAlpha(140),
+                              ),
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 14,
+                                vertical: 10,
+                              ),
+                            ),
+                            icon: const Icon(
+                              Icons.restart_alt_rounded,
+                              size: 18,
+                            ),
+                            label: const Text(
+                              '重置',
+                              style: TextStyle(fontWeight: FontWeight.w700),
+                            ),
+                          ),
+                        ],
                       ),
                     ],
                   ),

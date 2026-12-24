@@ -1,7 +1,7 @@
 name: vocab_deck
 description: Memora - 支持 8000 英语/2000 短语/3000 日语随机每日更新、音标分段独立点读、三关巩固实战营、错题双核监控与多模型 AI 外教的 Flutter 背单词卡片应用。
 publish_to: 'none'
-version: 6.0.1+12
+version: 7.0.0+13
 
 environment:
   sdk: '>=3.4.0 <4.0.0'
@@ -29,8 +29,14 @@ dev_dependencies:
 flutter:
   uses-material-design: true
   assets:
+    - assets/vocab/cefr_a1_1000.json
     - assets/vocab/en_core_6000.json
     - assets/vocab/en_phrases_pool.json
     - assets/vocab/ja_common.json
+    - assets/vocab/ja_kana_guide.json
+    - assets/vocab/ja_200_core.json
     - assets/audio/ipa/
+    - assets/audio/ja/
+    - assets/audio/ja_sweet/
+    - assets/audio/ja_keita/
     - assets/images/memora_logo.png

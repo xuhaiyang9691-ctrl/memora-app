@@ -6,7 +6,71 @@ class TtsService {
   final FlutterTts _tts = FlutterTts();
   bool _initialized = false;
   String? _currentLocale;
+  String? _currentVoiceKey;
   double _speechRate = 0.48;
+  List<Map<String, String>>? _cachedVoices;
+
+  Future<List<Map<String, String>>> _loadAvailableVoices() async {
+    if (_cachedVoices != null) return _cachedVoices!;
+    final result = <Map<String, String>>[];
+    try {
+      final voices = await _tts.getVoices;
+      if (voices is List) {
+        for (final v in voices) {
+          if (v is Map) {
+            final name = (v['name'] ?? '').toString();
+            final locale = (v['locale'] ?? '').toString();
+            if (name.isNotEmpty && locale.isNotEmpty) {
+              result.add({'name': name, 'locale': locale});
+            }
+          }
+        }
+      }
+    } catch (_) {}
+    _cachedVoices = result;
+    return result;
+  }
+
+  /// 按语言前缀与期望声线关键词，自动在设备语音库中挑选最匹配的高质量女声/男声
+  Future<void> _selectVoiceIfMatched({
+    required String locale,
+    required List<String> preferredKeywords,
+    required String voiceKey,
+  }) async {
+    if (_currentVoiceKey == voiceKey) return;
+    _currentVoiceKey = voiceKey;
+    try {
+      final voices = await _loadAvailableVoices();
+      if (voices.isEmpty) return;
+      final normLocale = locale.toLowerCase().replaceAll('_', '-');
+      final langPrefix = normLocale.split('-').first;
+
+      final exactMatches = voices.where((v) {
+        final vl = v['locale']!.toLowerCase().replaceAll('_', '-');
+        return vl == normLocale || vl.startsWith(normLocale);
+      }).toList();
+      final candidates = exactMatches.isNotEmpty
+          ? exactMatches
+          : voices
+              .where((v) =>
+                  v['locale']!.toLowerCase().startsWith(langPrefix))
+              .toList();
+      if (candidates.isEmpty) return;
+
+      Map<String, String>? best;
+      for (final kw in preferredKeywords) {
+        for (final v in candidates) {
+          if (v['name']!.toLowerCase().contains(kw.toLowerCase())) {
+            best = v;
+            break;
+          }
+        }
+        if (best != null) break;
+      }
+      best ??= candidates.first;
+      await _tts.setVoice(best);
+    } catch (_) {}
+  }
 
   Future<void> _ensureInitialized() async {
     if (_initialized) return;
@@ -49,6 +113,9 @@ class TtsService {
     String text, {
     required String locale,
     double? speechRate,
+    double? pitch,
+    List<String>? preferredVoices,
+    String? voiceKey,
   }) async {
     final cleaned = _cleanTextForSpeech(text);
     if (cleaned.isEmpty) return false;
@@ -67,6 +134,29 @@ class TtsService {
         _currentLocale = locale;
       }
 
+      final keywords = preferredVoices ??
+          (locale.toLowerCase().startsWith('ja')
+              ? const [
+                  'nanami',
+                  'shiori',
+                  'mayu',
+                  'aoi',
+                  'kyoko',
+                  'o-ren',
+                  'haruka',
+                  'sayaka',
+                  'female',
+                ]
+              : const <String>[]);
+      if (keywords.isNotEmpty) {
+        await _selectVoiceIfMatched(
+          locale: locale,
+          preferredKeywords: keywords,
+          voiceKey: voiceKey ?? '$locale:${keywords.first}',
+        );
+      }
+      await _tts.setPitch((pitch ?? (locale.toLowerCase().startsWith('ja') ? 1.06 : 1.0)).clamp(0.7, 1.35));
+
       await _tts.speak(cleaned);
       return true;
     } catch (e) {
@@ -80,6 +170,9 @@ class TtsService {
     String text, {
     required String locale,
     double? speechRate,
+    double? pitch,
+    List<String>? preferredVoices,
+    String? voiceKey,
     Duration timeout = const Duration(milliseconds: 2400),
   }) async {
     final cleaned = _cleanTextForSpeech(text);
@@ -98,6 +191,14 @@ class TtsService {
         await _tts.setLanguage(locale);
         _currentLocale = locale;
       }
+      if (preferredVoices != null && preferredVoices.isNotEmpty) {
+        await _selectVoiceIfMatched(
+          locale: locale,
+          preferredKeywords: preferredVoices,
+          voiceKey: voiceKey ?? '$locale:${preferredVoices.first}',
+        );
+      }
+      await _tts.setPitch((pitch ?? 1.0).clamp(0.7, 1.35));
 
       try {
         await _tts.awaitSpeakCompletion(true);

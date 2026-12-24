@@ -46,10 +46,7 @@ class DictionaryEntry {
     final now = DateTime.now().millisecondsSinceEpoch;
     return VocabCard(
       id: existingCardId ?? 'dict_${word.hashCode}',
-      deckId: existingDeckId ??
-          (language == DeckLanguage.japanese
-              ? 'deck_ja_n5n4'
-              : 'deck_en_core'),
+      deckId: existingDeckId ?? SeedData.cefrA1DeckId,
       word: word,
       phonetic: phonetic,
       partOfSpeech: partOfSpeech,
@@ -280,13 +277,15 @@ class DictionarySearchService {
 
     try {
       final results = await Future.wait([
+        _wordPool.loadPool(WordPoolService.cefrA1Asset),
         _wordPool.loadPool(WordPoolService.english6000Asset),
         _wordPool.loadPool(WordPoolService.englishPhrasesAsset),
         _wordPool.loadPool(WordPoolService.japaneseCommonAsset),
       ]);
-      addPool(results[1], DeckLanguage.english, '英语常见短语 (2000词池)');
-      addPool(results[0], DeckLanguage.english, '英语常见单词 (8000词池)');
-      addPool(results[2], DeckLanguage.japanese, '日语常用核心 (3000词池)');
+      addPool(results[0], DeckLanguage.english, 'CEFR A1（零基础生存 1000词）');
+      addPool(results[2], DeckLanguage.english, '英语常见短语 (2000词池)');
+      addPool(results[1], DeckLanguage.english, '英语常见单词 (8000词池)');
+      addPool(results[3], DeckLanguage.japanese, '日语常用核心 (3000词池)');
     } catch (_) {
       // 忽略异常，继续合并内置种子词条
     }

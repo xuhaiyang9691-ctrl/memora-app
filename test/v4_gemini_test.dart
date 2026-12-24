@@ -169,41 +169,40 @@ void main() {
       await store.initialize();
 
       // 模拟今日复习 2 个词，其中 1 个点了忘记（薄弱词）
-      final enCards = store.cardsInDeck('deck_en_core').take(2).toList();
-      await store.submitSm2Review(enCards[0].id, ReviewQuality.good);
-      await store.submitSm2Review(enCards[1].id, ReviewQuality.again);
+      final cefrCards = store.cardsInDeck('deck_cefr_a1').take(2).toList();
+      await store.submitSm2Review(cefrCards[0].id, ReviewQuality.good);
+      await store.submitSm2Review(cefrCards[1].id, ReviewQuality.again);
 
-      // 1. 一键采集今日词汇包并生成口语实战 Prompt（含按词库精准限定日语词库）
+      // 1. 一键采集今日词汇包并生成口语实战 Prompt（含按词库精准限定 CEFR A1 词库）
       final bundle = GeminiBridgeService.collectTodayBundle(store);
       expect(bundle.isUsingFallbackDue, isFalse);
       expect(bundle.studiedToday.length, 2);
-      expect(bundle.weakCards.any((c) => c.id == enCards[1].id), isTrue);
+      expect(bundle.weakCards.any((c) => c.id == cefrCards[1].id), isTrue);
 
       final prompt = GeminiBridgeService.buildTodayExportPrompt(
         bundle: bundle,
         mode: GeminiBridgeMode.speaking,
       );
-      expect(prompt, contains(enCards[0].word));
+      expect(prompt, contains(cefrCards[0].word));
       expect(prompt, contains('【重点薄弱】'));
 
-      final jaDeck = store.deckById('deck_ja_n5n4')!;
-      final jaBundle = GeminiBridgeService.collectTodayBundle(
+      final cefrDeck = store.deckById('deck_cefr_a1')!;
+      final deckBundle = GeminiBridgeService.collectTodayBundle(
         store,
-        deckId: jaDeck.id,
+        deckId: cefrDeck.id,
       );
-      expect(jaBundle.totalCount, 20);
-      final jaPrompt = GeminiBridgeService.buildTodayExportPrompt(
-        bundle: jaBundle,
+      expect(deckBundle.totalCount, 2);
+      final deckPrompt = GeminiBridgeService.buildTodayExportPrompt(
+        bundle: deckBundle,
         mode: GeminiBridgeMode.speaking,
-        deck: jaDeck,
+        deck: cefrDeck,
       );
-      expect(jaPrompt, contains('《日语常用核心词汇》'));
-      expect(jaPrompt, contains('日语外教'));
+      expect(deckPrompt, contains('《CEFR A1（零基础生存）》'));
 
       // 2. 生成近 7 天 Markdown 档案（给 Gem 知识库用）
       final md = GeminiBridgeService.buildRecent7DaysMarkdown(store);
       expect(md, contains('# Memora 学习进度档案'));
-      expect(md, contains(enCards[1].word));
+      expect(md, contains(cefrCards[1].word));
 
       // 3. 傻瓜式离线吸词：粘贴官方 Gemini 客户端回复（Markdown 列表），自动匹配本地词池补音标并一键入库
       const geminiClientReply = '''

@@ -947,7 +947,7 @@ class _FlashcardStudyScreenState extends State<FlashcardStudyScreen>
                   );
                 },
                 icon: const Icon(Icons.auto_awesome_rounded, size: 17),
-                label: const Text('✨ 问 Gemini 联想助记 & 辨析'),
+                label: const Text('问 AI 联想助记 & 辨析'),
               ),
             ),
           ],
