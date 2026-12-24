@@ -133,17 +133,30 @@ class CloudSyncService {
         deckMap[r.id] = r;
       } else {
         final newer = r.updatedAt >= l.updatedAt ? r : l;
-        // 离线词池释放游标取进度更大的一方，防止重复释放旧词
-        final maxReleased = max(l.poolReleasedCount, r.poolReleasedCount);
-        final poolLeader =
-            r.poolReleasedCount > l.poolReleasedCount ? r : (l.poolReleasedCount > r.poolReleasedCount ? l : newer);
-        deckMap[r.id] = newer.copyWith(
-          poolReleasedCount: maxReleased,
-          currentBatchDateKey: poolLeader.currentBatchDateKey,
-          currentBatchCardIds: poolLeader.currentBatchCardIds,
-          lastBatchCompletedDateKey:
-              poolLeader.lastBatchCompletedDateKey ?? newer.lastBatchCompletedDateKey,
-        );
+        final older = identical(newer, r) ? l : r;
+        // 若较新一方主动调小了每日词量（dailyBatchSize 变小）或同一天调整了批次，以最新修改方为准，避免云同步把退回词池的词弹回
+        final batchResizedDown = newer.dailyBatchSize < older.dailyBatchSize ||
+            (newer.currentBatchDateKey != null &&
+                newer.currentBatchDateKey == older.currentBatchDateKey &&
+                newer.updatedAt > older.updatedAt &&
+                newer.currentBatchCardIds.length !=
+                    older.currentBatchCardIds.length);
+        if (batchResizedDown) {
+          deckMap[r.id] = newer;
+        } else {
+          // 正常跨日推进场景：词池释放游标取进度更大的一方，防止重复释放旧词
+          final maxReleased = max(l.poolReleasedCount, r.poolReleasedCount);
+          final poolLeader = r.poolReleasedCount > l.poolReleasedCount
+              ? r
+              : (l.poolReleasedCount > r.poolReleasedCount ? l : newer);
+          deckMap[r.id] = newer.copyWith(
+            poolReleasedCount: maxReleased,
+            currentBatchDateKey: poolLeader.currentBatchDateKey,
+            currentBatchCardIds: poolLeader.currentBatchCardIds,
+            lastBatchCompletedDateKey: poolLeader.lastBatchCompletedDateKey ??
+                newer.lastBatchCompletedDateKey,
+          );
+        }
       }
     }
     // 应用词库软删除墓碑：若删除时间晚于词库最后更新时间，则移除该词库

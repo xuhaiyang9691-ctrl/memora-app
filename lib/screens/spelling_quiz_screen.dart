@@ -69,9 +69,11 @@ class _SpellingQuizScreenState extends State<SpellingQuizScreen> {
   void _startSession() {
     final store = AppScope.read(context);
     final limit = store.settings.dailyGoal.clamp(5, 50);
+    // V5.0 严格与每日计划联动：只从「已学过」的单词中出听写拼写题，绝不考未学过的新词
     final items = store.buildQuizCards(
       deckId: widget.deckId,
       notebookOnly: widget.notebookOnly,
+      learnedOnly: true,
       limit: limit,
     );
     setState(() {
@@ -152,15 +154,21 @@ class _SpellingQuizScreenState extends State<SpellingQuizScreen> {
     _speakCurrentIfNeeded();
   }
 
-  /// 点击拼写页中的某段音标胶囊：直接播放该段音标的真人单音序列，辅助听音写词
+  /// 点击拼写页中的某段音标胶囊：先快速拼单音，再清晰合读本段音节，辅助听音写词
   Future<void> _playSegmentIpa(int segIdx, PhonicsSegment seg) async {
+    final store = AppScope.read(context);
     final tokens = IpaAudioService.parseTokens(seg.ipa);
-    if (tokens.every((t) => !t.isPlayable)) return;
     setState(() => _playingSegIdx = segIdx);
-    await AppScope.read(context).ipaAudio.playTokenSequence(
-          tokens,
-          gap: const Duration(milliseconds: 60),
-        );
+    if (tokens.any((t) => t.isPlayable)) {
+      await store.ipaAudio.playTokenSequence(
+        tokens,
+        gap: const Duration(milliseconds: 35),
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 70));
+    }
+    if (mounted && _index < _questions.length) {
+      await store.speakSyllable(seg.letters, _questions[_index]);
+    }
     if (mounted) {
       setState(() => _playingSegIdx = -1);
     }
@@ -323,7 +331,42 @@ class _SpellingQuizScreenState extends State<SpellingQuizScreen> {
     if (_questions.isEmpty) {
       return Scaffold(
         appBar: AppBar(title: Text(widget.title)),
-        body: const Center(child: Text('暂无可用于拼写练习的卡片')),
+        body: Center(
+          child: Padding(
+            padding: const EdgeInsets.all(28),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(
+                  Icons.keyboard_alt_outlined,
+                  size: 56,
+                  color: cs.onSurfaceVariant,
+                ),
+                const SizedBox(height: 14),
+                const Text(
+                  '暂无已学过的单词可听写',
+                  style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800),
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  '拼写听写已与每日更新计划严格联动，只从你已经学过的词中抽题，绝不考没学过的词。\n请先返回「学习」页背一组单词后再来听写巩固！',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                    fontSize: 13,
+                    color: cs.onSurfaceVariant,
+                    height: 1.5,
+                  ),
+                ),
+                const SizedBox(height: 20),
+                FilledButton.icon(
+                  onPressed: () => Navigator.of(context).pop(),
+                  icon: const Icon(Icons.arrow_back_rounded, size: 18),
+                  label: const Text('返回学习页背单词'),
+                ),
+              ],
+            ),
+          ),
+        ),
       );
     }
 

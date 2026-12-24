@@ -492,7 +492,7 @@ class StatsScreen extends StatelessWidget {
                 ),
                 const SizedBox(width: 8),
                 Text(
-                  'Memora V4.0.0 · Gemini AI',
+                  'Memora V5.0.0 · Gemini AI',
                   style: TextStyle(
                     fontSize: 12,
                     fontWeight: FontWeight.w600,

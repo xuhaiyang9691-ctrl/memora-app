@@ -76,10 +76,14 @@ class _FlashcardStudyScreenState extends State<FlashcardStudyScreen>
 
   void _loadSession() {
     final store = AppScope.read(context);
-    final deckBatch = widget.deckId != null
-        ? (store.deckById(widget.deckId!)?.dailyBatchSize ?? 0)
-        : 0;
-    final sessionLimit = max(store.settings.dailyGoal, deckBatch).clamp(1, 500);
+    final deck = widget.deckId != null ? store.deckById(widget.deckId!) : null;
+    // 对每日自动更新词库，严格遵循该词库的 dailyBatchSize（例如用户调成 10 词，点进去就正好学 10 词）
+    final int sessionLimit;
+    if (deck != null && deck.hasWordPool && deck.dailyAutoUpdate) {
+      sessionLimit = deck.dailyBatchSize.clamp(1, 500);
+    } else {
+      sessionLimit = store.settings.dailyGoal.clamp(1, 500);
+    }
     final queue = store.buildStudyQueue(
       deckId: widget.deckId,
       notebookOnly: widget.notebookOnly,

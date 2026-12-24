@@ -79,18 +79,14 @@ class _SyllableBreakdownViewState extends State<SyllableBreakdownView> {
     });
   }
 
-  /// 点击整个音节积木：依次连播该音节内的所有音标真人发音
+  /// 点击整个音节积木：先快速拼出本音节单音标，再清晰合读本音节（彻底实现“先拆后合”）
   Future<void> _onTapSegment(
     int segIdx,
+    PhonicsSegment seg,
     List<IpaSymbolToken> segTokens,
   ) async {
     final store = AppScope.read(context);
     if (!widget.isEnglish) {
-      await store.speakCardWord(widget.card);
-      return;
-    }
-    final playable = segTokens.where((t) => t.isPlayable).toList();
-    if (playable.isEmpty) {
       await store.speakCardWord(widget.card);
       return;
     }
@@ -101,25 +97,46 @@ class _SyllableBreakdownViewState extends State<SyllableBreakdownView> {
       _activeTokenKey = null;
     });
 
-    await store.ipaAudio.playTokenSequence(
-      segTokens,
-      gap: const Duration(milliseconds: 60),
-      onHighlightIndex: (tokIdx) {
-        if (!mounted) return;
+    final playable = segTokens.where((t) => t.isPlayable).toList();
+    if (playable.isNotEmpty) {
+      final ok = await store.ipaAudio.playTokenSequence(
+        segTokens,
+        gap: const Duration(milliseconds: 35),
+        onHighlightIndex: (tokIdx) {
+          if (!mounted) return;
+          setState(() {
+            if (tokIdx < 0) {
+              _activeTokenKey = null;
+            } else {
+              _activeSegmentIndex = segIdx;
+              _activeTokenKey = '$segIdx:$tokIdx';
+            }
+          });
+        },
+      );
+      if (!ok || !mounted) return;
+      await Future<void>.delayed(const Duration(milliseconds: 80));
+    }
+
+    if (!mounted) return;
+    setState(() {
+      _activeSegmentIndex = segIdx;
+      _activeTokenKey = null;
+    });
+    // 核心修复：拼完单音标后立即把本段音节合起来读！
+    await store.speakSyllable(seg.letters, widget.card);
+
+    Future.delayed(const Duration(milliseconds: 450), () {
+      if (mounted && _activeSegmentIndex == segIdx && !_isSpellingOut) {
         setState(() {
-          if (tokIdx < 0) {
-            _activeTokenKey = null;
-            _activeSegmentIndex = -1;
-          } else {
-            _activeSegmentIndex = segIdx;
-            _activeTokenKey = '$segIdx:$tokIdx';
-          }
+          _activeSegmentIndex = -1;
+          _activeTokenKey = null;
         });
-      },
-    );
+      }
+    });
   }
 
-  /// 逐音拼读：从头到尾依次高亮播放每个音标真人单音，最后慢速连读完整单词
+  /// 逐段拼读 → 整词合读：每段先拆音再合读该音节，最后慢速+原速完整合读整词
   Future<void> _toggleSpellOut(
     List<PhonicsSegment> segments,
     List<List<IpaSymbolToken>> segTokenLists,
@@ -137,54 +154,71 @@ class _SyllableBreakdownViewState extends State<SyllableBreakdownView> {
       return;
     }
 
-    // 展平全词音标序列并保留 (segIdx, tokIdx) 映射
-    final flatTokens = <IpaSymbolToken>[];
-    final flatMap = <({int segIdx, int tokIdx})>[];
-    for (int s = 0; s < segTokenLists.length; s++) {
-      for (int t = 0; t < segTokenLists[s].length; t++) {
-        flatTokens.add(segTokenLists[s][t]);
-        flatMap.add((segIdx: s, tokIdx: t));
-      }
-    }
-
-    if (flatTokens.every((t) => !t.isPlayable)) {
-      await store.speakCardWordSlow(widget.card);
-      return;
-    }
-
     setState(() => _isSpellingOut = true);
 
-    final finished = await store.ipaAudio.playTokenSequence(
-      flatTokens,
-      gap: const Duration(milliseconds: 70),
-      onHighlightIndex: (flatIdx) {
-        if (!mounted) return;
+    try {
+      for (int s = 0; s < segments.length; s++) {
+        if (!mounted || !_isSpellingOut) return;
+        final seg = segments[s];
+        final tokens = segTokenLists[s];
+        final hasPlayable = tokens.any((t) => t.isPlayable);
+
         setState(() {
-          if (flatIdx < 0 || flatIdx >= flatMap.length) {
-            _activeSegmentIndex = -1;
-            _activeTokenKey = null;
-          } else {
-            final loc = flatMap[flatIdx];
-            _activeSegmentIndex = loc.segIdx;
-            _activeTokenKey = '${loc.segIdx}:${loc.tokIdx}';
-          }
+          _activeSegmentIndex = s;
+          _activeTokenKey = null;
         });
-      },
-    );
 
-    if (finished && mounted && _isSpellingOut) {
-      await Future<void>.delayed(const Duration(milliseconds: 180));
-      if (mounted && _isSpellingOut) {
-        await store.speakCardWordSlow(widget.card);
+        // 1. 拆读本音节内单个音标
+        if (hasPlayable) {
+          final ok = await store.ipaAudio.playTokenSequence(
+            tokens,
+            gap: const Duration(milliseconds: 40),
+            onHighlightIndex: (tokIdx) {
+              if (!mounted || !_isSpellingOut) return;
+              setState(() {
+                _activeSegmentIndex = s;
+                _activeTokenKey = tokIdx < 0 ? null : '$s:$tokIdx';
+              });
+            },
+          );
+          if (!ok || !mounted || !_isSpellingOut) return;
+          await Future<void>.delayed(const Duration(milliseconds: 70));
+        }
+
+        // 2. 合读当前这一段音节（多音节或词组时每段合读一次）
+        if (segments.length > 1 && mounted && _isSpellingOut) {
+          setState(() {
+            _activeSegmentIndex = s;
+            _activeTokenKey = null;
+          });
+          await store.speakSyllable(seg.letters, widget.card, wait: true);
+          await Future<void>.delayed(const Duration(milliseconds: 110));
+        }
       }
-    }
 
-    if (mounted) {
-      setState(() {
-        _isSpellingOut = false;
-        _activeSegmentIndex = -1;
-        _activeTokenKey = null;
-      });
+      // 3. 全词合并连读：先慢速清晰合读，再标准语速自然合读
+      if (mounted && _isSpellingOut) {
+        setState(() {
+          _activeSegmentIndex = -1;
+          _activeTokenKey = null;
+        });
+        await Future<void>.delayed(const Duration(milliseconds: 180));
+        if (mounted && _isSpellingOut) {
+          await store.speakCardWordSlowAndWait(widget.card);
+        }
+        await Future<void>.delayed(const Duration(milliseconds: 220));
+        if (mounted && _isSpellingOut) {
+          await store.speakCardWordAndWait(widget.card);
+        }
+      }
+    } finally {
+      if (mounted) {
+        setState(() {
+          _isSpellingOut = false;
+          _activeSegmentIndex = -1;
+          _activeTokenKey = null;
+        });
+      }
     }
   }
 
@@ -227,7 +261,7 @@ class _SyllableBreakdownViewState extends State<SyllableBreakdownView> {
                       : color.withAlpha(seg.isPrimaryStress ? 36 : 20),
                   borderRadius: BorderRadius.circular(14),
                   child: InkWell(
-                    onTap: () => _onTapSegment(segIdx, tokens),
+                    onTap: () => _onTapSegment(segIdx, seg, tokens),
                     borderRadius: BorderRadius.circular(14),
                     child: AnimatedContainer(
                       duration: const Duration(milliseconds: 180),
@@ -351,7 +385,7 @@ class _SyllableBreakdownViewState extends State<SyllableBreakdownView> {
         if (widget.isEnglish && hasAnyPlayableIpa) ...[
           const SizedBox(height: 10),
           Text(
-            '点击单个音标听标准单音 · 点击色块连读本音节',
+            '点击下方小音标听单音 · 点击彩色色块先拼后合读本段',
             style: TextStyle(
               fontSize: 11,
               color: cs.onSurfaceVariant,
@@ -375,7 +409,7 @@ class _SyllableBreakdownViewState extends State<SyllableBreakdownView> {
                 size: 18,
               ),
               label: Text(
-                _isSpellingOut ? '停止逐音拼读' : '逐音标拼读 + 慢速连读',
+                _isSpellingOut ? '停止拼读合读' : '逐段拼读 → 合读整词',
                 style: const TextStyle(
                   fontSize: 12,
                   fontWeight: FontWeight.w700,

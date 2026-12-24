@@ -77,9 +77,37 @@ class IpaAudioService {
     ..sort((a, b) => b.length.compareTo(a.length));
 
   AudioPlayer? _player;
+  bool _audioContextConfigured = false;
   int _sequenceEpoch = 0;
 
-  AudioPlayer _ensurePlayer() => _player ??= AudioPlayer();
+  AudioPlayer _ensurePlayer() {
+    final player = _player ??= AudioPlayer();
+    if (!_audioContextConfigured && !kIsWeb) {
+      _audioContextConfigured = true;
+      // 配置允许与系统 TTS 共存混音，避免在 iOS/iPadOS/Android 上播完单音标后静音后续的整词合读
+      player
+          .setAudioContext(
+            AudioContext(
+              iOS: AudioContextIOS(
+                category: AVAudioSessionCategory.playback,
+                options: const {
+                  AVAudioSessionOptions.mixWithOthers,
+                  AVAudioSessionOptions.duckOthers,
+                },
+              ),
+              android: const AudioContextAndroid(
+                isSpeakerphoneOn: false,
+                stayAwake: false,
+                contentType: AndroidContentType.speech,
+                usageType: AndroidUsageType.assistanceSonification,
+                audioFocus: AndroidAudioFocus.none,
+              ),
+            ),
+          )
+          .catchError((_) {});
+    }
+    return player;
+  }
 
   /// 将一段 IPA 文本精准拆解为可逐个点击发声的原子音标符号列表
   static List<IpaSymbolToken> parseTokens(String rawIpa) {

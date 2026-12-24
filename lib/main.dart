@@ -1,7 +1,6 @@
 import 'package:flutter/material.dart';
 
 import 'screens/ai_tutor_screen.dart';
-import 'screens/decks_screen.dart';
 import 'screens/dictionary_screen.dart';
 import 'screens/home_screen.dart';
 import 'screens/translate_screen.dart';
@@ -16,7 +15,7 @@ void main() {
   runApp(const VocabDeckApp());
 }
 
-/// Memora 应用根组件（V4.0.0：内置 Gemini AI 私教 + 官方客户端双向一键联动）
+/// Memora 应用根组件（V5.0.0：红底巩固实战营 + 四栏极简底栏 + 音节合读 + 词库整合学习页）
 class VocabDeckApp extends StatefulWidget {
   final VocabStore? store;
 
@@ -123,7 +122,7 @@ class _SplashView extends StatelessWidget {
   }
 }
 
-/// 底部 5 Tab 导航主壳（学习、查词、翻译、AI外教、词库；统计与设置位于首页右上角）
+/// 底部 4 Tab 极简导航主壳（学习、查词、翻译、AI外教；词库已整合至学习页右上角 + 号及最下方集成入口）
 class MainNavigationShell extends StatefulWidget {
   const MainNavigationShell({super.key});
 
@@ -139,7 +138,6 @@ class _MainNavigationShellState extends State<MainNavigationShell> {
     DictionaryScreen(),
     TranslateScreen(),
     AiTutorScreen(),
-    DecksScreen(),
   ];
 
   @override
@@ -160,9 +158,6 @@ class _MainNavigationShellState extends State<MainNavigationShell> {
 
   @override
   Widget build(BuildContext context) {
-    final store = AppScope.of(context);
-    final notebookCount = store.notebookCards.length;
-
     return Scaffold(
       body: IndexedStack(
         index: _currentIndex,
@@ -171,39 +166,26 @@ class _MainNavigationShellState extends State<MainNavigationShell> {
       bottomNavigationBar: NavigationBar(
         selectedIndex: _currentIndex,
         onDestinationSelected: (idx) => setState(() => _currentIndex = idx),
-        destinations: [
-          const NavigationDestination(
+        destinations: const [
+          NavigationDestination(
             icon: Icon(Icons.home_outlined),
             selectedIcon: Icon(Icons.home_rounded),
             label: '学习',
           ),
-          const NavigationDestination(
+          NavigationDestination(
             icon: Icon(Icons.search_outlined),
             selectedIcon: Icon(Icons.search_rounded),
             label: '查词',
           ),
-          const NavigationDestination(
+          NavigationDestination(
             icon: Icon(Icons.translate_outlined),
             selectedIcon: Icon(Icons.translate_rounded),
             label: '翻译',
           ),
-          const NavigationDestination(
+          NavigationDestination(
             icon: Icon(Icons.auto_awesome_outlined),
             selectedIcon: Icon(Icons.auto_awesome_rounded),
             label: 'AI外教',
-          ),
-          NavigationDestination(
-            icon: Badge(
-              isLabelVisible: notebookCount > 0,
-              label: Text('$notebookCount'),
-              child: const Icon(Icons.library_books_outlined),
-            ),
-            selectedIcon: Badge(
-              isLabelVisible: notebookCount > 0,
-              label: Text('$notebookCount'),
-              child: const Icon(Icons.library_books_rounded),
-            ),
-            label: '词库',
           ),
         ],
       ),

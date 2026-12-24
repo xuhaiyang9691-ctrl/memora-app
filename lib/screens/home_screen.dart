@@ -4,19 +4,23 @@ import '../models/vocab_card.dart';
 import '../models/vocab_deck.dart';
 import '../state/app_scope.dart';
 import '../theme/app_theme.dart';
+import '../widgets/ai_deck_generator_sheet.dart';
 import '../widgets/daily_count_dialog.dart';
+import '../widgets/deck_form_dialog.dart';
 import '../widgets/gemini_bridge_sheet.dart';
+import '../widgets/import_export_sheet.dart';
 import '../widgets/progress_ring.dart';
 import 'choice_quiz_screen.dart';
 import 'cloud_sync_screen.dart';
 import 'deck_detail_screen.dart';
+import 'decks_screen.dart';
 import 'flashcard_study_screen.dart';
 import 'japanese_beginner_screen.dart';
 import 'notebook_screen.dart';
 import 'spelling_quiz_screen.dart';
 import 'stats_screen.dart';
 
-/// 学习首页：专注今日学习任务、智能翻卡、测验拼写与每日自动更新计划（词库组管理位于「词库」页）
+/// 学习首页（V5.0.0）：今日学习主卡片 + 红底「巩固实战营」（仅考已学词）+ 今日每日更新计划（右上角 + 集成词库）+ 底部「我的词库」集成按钮
 class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key});
 
@@ -30,7 +34,7 @@ class _HomeScreenState extends State<HomeScreen> {
     final res = await showDailyCountDialog(
       context,
       title: '设置每天学习单词数量',
-      subtitle: '可自由输入 1–500 之间的任意数量，同时作用于今日目标、每轮翻卡上限与每日词池更新量。',
+      subtitle: '可自由输入 1–500 之间的任意数量，立即同步调整今日目标与全部每日更新词库的当批词数。',
       initialValue: store.settings.dailyGoal,
       minValue: 1,
       maxValue: 500,
@@ -43,10 +47,18 @@ class _HomeScreenState extends State<HomeScreen> {
       );
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('已将每天学习数量设为 ${res.count} 词')),
+          SnackBar(content: Text('已将每天学习数量实时同步为 ${res.count} 词')),
         );
       }
     }
+  }
+
+  void _openDecksPage() {
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => const DecksScreen(),
+      ),
+    );
   }
 
   @override
@@ -57,9 +69,10 @@ class _HomeScreenState extends State<HomeScreen> {
     final dailyGoal = store.settings.dailyGoal;
     final goalProgress = dailyGoal > 0 ? today.reviewedCount / dailyGoal : 0.0;
     final dueTotal = store.totalDueCount;
+    final learnedTotal = store.totalLearnedCount;
+    final notebookTotal = store.notebookCards.length;
     final syncConfigured = store.syncConfig.isConfigured;
 
-    // 每日自动更新核心学习计划（仅展示学习进度与直达背词按钮，不做词库增删管理）
     final dailyPlanDecks = store.decks
         .where((d) => d.hasWordPool && d.dailyAutoUpdate)
         .toList();
@@ -301,121 +314,241 @@ class _HomeScreenState extends State<HomeScreen> {
 
           const SizedBox(height: 16),
 
-          // ---- 多元学习模式快捷入口 ----
-          Row(
-            children: [
-              Expanded(
-                child: _QuickModeCard(
-                  icon: Icons.quiz_rounded,
-                  color: AppTheme.infoColor,
-                  title: '选词快测',
-                  subtitle: '看词 / 听音四选一',
-                  onTap: () {
-                    Navigator.of(context).push(
-                      MaterialPageRoute<void>(
-                        builder: (_) => const ChoiceQuizScreen(
-                          title: '全库选词测验',
+          // ---- V5.0 红底醒目合体板块：「🔥 巩固实战营」（选词快测 + 拼写听写 + 错题生词，严格联动已学词！）----
+          Container(
+            padding: const EdgeInsets.all(16),
+            decoration: BoxDecoration(
+              color: const Color(0xFFDF1F44),
+              borderRadius: BorderRadius.circular(22),
+              boxShadow: [
+                BoxShadow(
+                  color: const Color(0xFFDF1F44).withAlpha(65),
+                  blurRadius: 16,
+                  offset: const Offset(0, 8),
+                ),
+              ],
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    const Icon(
+                      Icons.local_fire_department_rounded,
+                      color: Colors.white,
+                      size: 20,
+                    ),
+                    const SizedBox(width: 6),
+                    const Expanded(
+                      child: Text(
+                        '巩固实战营',
+                        style: TextStyle(
+                          color: Colors.white,
+                          fontSize: 17,
+                          fontWeight: FontWeight.w900,
+                          letterSpacing: 0.3,
                         ),
                       ),
-                    );
-                  },
-                ),
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: _QuickModeCard(
-                  icon: Icons.keyboard_rounded,
-                  color: AppTheme.successColor,
-                  title: '拼写听写',
-                  subtitle: '听音拼写逐字纠错',
-                  onTap: () {
-                    Navigator.of(context).push(
-                      MaterialPageRoute<void>(
-                        builder: (_) => const SpellingQuizScreen(
-                          title: '全库拼写听写',
+                    ),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 4,
+                      ),
+                      decoration: BoxDecoration(
+                        color: Colors.white.withAlpha(42),
+                        borderRadius: BorderRadius.circular(14),
+                      ),
+                      child: Text(
+                        learnedTotal > 0
+                            ? '仅考已学 $learnedTotal 词'
+                            : '先背词后解锁',
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 11,
+                          fontWeight: FontWeight.w700,
                         ),
                       ),
-                    );
-                  },
+                    ),
+                  ],
                 ),
-              ),
-            ],
-          ),
-
-          const SizedBox(height: 10),
-
-          // ---- 生词错题速刷入口 ----
-          Card(
-            child: ListTile(
-              leading: Container(
-                width: 40,
-                height: 40,
-                decoration: BoxDecoration(
-                  color: AppTheme.warningColor.withAlpha(30),
-                  borderRadius: BorderRadius.circular(12),
-                ),
-                child: const Icon(
-                  Icons.bookmarks_rounded,
-                  color: AppTheme.warningColor,
-                  size: 20,
-                ),
-              ),
-              title: Text(
-                '生词本 & 错题强化 (${store.notebookCards.length} 词)',
-                style: const TextStyle(
-                  fontWeight: FontWeight.w700,
-                  fontSize: 14,
-                ),
-              ),
-              subtitle: const Text(
-                '集中攻克遗忘词、测验错题与星标生词',
-                style: TextStyle(fontSize: 12),
-              ),
-              trailing: const Icon(Icons.chevron_right_rounded),
-              onTap: () {
-                Navigator.of(context).push(
-                  MaterialPageRoute<void>(
-                    builder: (_) => const NotebookScreen(),
+                const SizedBox(height: 4),
+                Text(
+                  '严格联动下方每日更新计划 · 绝不出现未学过的生词',
+                  style: TextStyle(
+                    color: Colors.white.withAlpha(220),
+                    fontSize: 11,
                   ),
-                );
-              },
+                ),
+                const SizedBox(height: 12),
+                Row(
+                  children: [
+                    Expanded(
+                      child: _RedCampActionTile(
+                        icon: Icons.quiz_rounded,
+                        title: '选词快测',
+                        subtitle: '已学词四选一',
+                        onTap: () {
+                          Navigator.of(context).push(
+                            MaterialPageRoute<void>(
+                              builder: (_) => const ChoiceQuizScreen(
+                                title: '已学词选词快测',
+                              ),
+                            ),
+                          );
+                        },
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: _RedCampActionTile(
+                        icon: Icons.keyboard_rounded,
+                        title: '拼写听写',
+                        subtitle: '已学词分段拼写',
+                        onTap: () {
+                          Navigator.of(context).push(
+                            MaterialPageRoute<void>(
+                              builder: (_) => const SpellingQuizScreen(
+                                title: '已学词拼写听写',
+                              ),
+                            ),
+                          );
+                        },
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: _RedCampActionTile(
+                        icon: Icons.bookmarks_rounded,
+                        title: '错题生词',
+                        subtitle: '当前 $notebookTotal 词',
+                        badgeCount: notebookTotal,
+                        onTap: () {
+                          Navigator.of(context).push(
+                            MaterialPageRoute<void>(
+                              builder: (_) => const NotebookScreen(),
+                            ),
+                          );
+                        },
+                      ),
+                    ),
+                  ],
+                ),
+              ],
             ),
           ),
 
-          // ---- 今日每日自动更新计划 ----
+          // ---- 今日每日自动更新计划 + 右上角「+」小加号（快速管词库/加词库）----
           if (dailyPlanDecks.isNotEmpty) ...[
             const SizedBox(height: 20),
             Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                Text(
-                  '今日每日更新计划',
-                  style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                        fontWeight: FontWeight.w800,
-                      ),
+                Expanded(
+                  child: Text(
+                    '今日每日更新计划',
+                    style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                          fontWeight: FontWeight.w800,
+                        ),
+                  ),
                 ),
-                Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    TextButton.icon(
-                      style: TextButton.styleFrom(
-                        visualDensity: VisualDensity.compact,
-                        padding: const EdgeInsets.symmetric(horizontal: 8),
+                TextButton.icon(
+                  style: TextButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                    padding: const EdgeInsets.symmetric(horizontal: 6),
+                  ),
+                  onPressed: () => showGeminiBridgeSheet(context),
+                  icon: const Icon(Icons.auto_awesome_rounded, size: 15),
+                  label: const Text('联动', style: TextStyle(fontSize: 12)),
+                ),
+                TextButton.icon(
+                  style: TextButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                    padding: const EdgeInsets.symmetric(horizontal: 6),
+                  ),
+                  onPressed: _openDailyGoalPicker,
+                  icon: const Icon(Icons.tune_rounded, size: 15),
+                  label: Text(
+                    '每日 $dailyGoal 词',
+                    style: const TextStyle(fontSize: 12),
+                  ),
+                ),
+                // V5.0 右上角更新旁的「+」小加号：一键管理全部词库 / 新增词库 / AI 生成词库
+                PopupMenuButton<String>(
+                  tooltip: '词库快捷菜单（管理 / 新增 / AI生成）',
+                  onSelected: (action) {
+                    if (action == 'manage') {
+                      _openDecksPage();
+                    } else if (action == 'new_deck') {
+                      showDeckFormDialog(context);
+                    } else if (action == 'ai_deck') {
+                      showAiDeckGeneratorSheet(context);
+                    } else if (action == 'import_gemini') {
+                      quickImportFromGeminiText(context);
+                    } else if (action == 'io') {
+                      showImportExportSheet(context);
+                    }
+                  },
+                  itemBuilder: (_) => const [
+                    PopupMenuItem(
+                      value: 'manage',
+                      child: ListTile(
+                        dense: true,
+                        contentPadding: EdgeInsets.zero,
+                        leading: Icon(Icons.library_books_rounded, size: 20),
+                        title: Text('进入全部词库管理'),
                       ),
-                      onPressed: () => showGeminiBridgeSheet(context),
-                      icon: const Icon(Icons.auto_awesome_rounded, size: 15),
-                      label: const Text('联动玩法'),
                     ),
-                    TextButton.icon(
-                      style: TextButton.styleFrom(
-                        visualDensity: VisualDensity.compact,
-                        padding: const EdgeInsets.symmetric(horizontal: 8),
+                    PopupMenuItem(
+                      value: 'new_deck',
+                      child: ListTile(
+                        dense: true,
+                        contentPadding: EdgeInsets.zero,
+                        leading: Icon(Icons.create_new_folder_outlined, size: 20),
+                        title: Text('新建自定义词库'),
                       ),
-                      onPressed: _openDailyGoalPicker,
-                      icon: const Icon(Icons.tune_rounded, size: 16),
-                      label: Text('每日 $dailyGoal 词'),
+                    ),
+                    PopupMenuItem(
+                      value: 'ai_deck',
+                      child: ListTile(
+                        dense: true,
+                        contentPadding: EdgeInsets.zero,
+                        leading: Icon(Icons.auto_awesome_rounded, size: 20),
+                        title: Text('AI 一键生成词库'),
+                      ),
+                    ),
+                    PopupMenuItem(
+                      value: 'import_gemini',
+                      child: ListTile(
+                        dense: true,
+                        contentPadding: EdgeInsets.zero,
+                        leading: Icon(Icons.content_paste_go_rounded, size: 20),
+                        title: Text('从 Gemini 剪贴板吸词'),
+                      ),
+                    ),
+                    PopupMenuItem(
+                      value: 'io',
+                      child: ListTile(
+                        dense: true,
+                        contentPadding: EdgeInsets.zero,
+                        leading: Icon(Icons.import_export_rounded, size: 20),
+                        title: Text('批量导入 / 导出 CSV·JSON'),
+                      ),
                     ),
                   ],
+                  child: Container(
+                    width: 30,
+                    height: 30,
+                    margin: const EdgeInsets.only(left: 4),
+                    decoration: BoxDecoration(
+                      color: cs.primaryContainer,
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: Icon(
+                      Icons.add_rounded,
+                      size: 20,
+                      color: cs.primary,
+                    ),
+                  ),
                 ),
               ],
             ),
@@ -423,13 +556,113 @@ class _HomeScreenState extends State<HomeScreen> {
             ...dailyPlanDecks.map((deck) => _DailyPlanCard(deck: deck)),
           ],
 
-          const SizedBox(height: 12),
-          Center(
-            child: Text(
-              '全部词库组的新增、分类筛选与删除管理请前往下方「词库」页',
-              style: TextStyle(
-                fontSize: 12,
-                color: cs.onSurfaceVariant,
+          const SizedBox(height: 14),
+
+          // ---- V5.0 学习页最下方：词库管理集成卡片按钮（替代原底部词库 Tab）----
+          Card(
+            color: cs.surfaceContainerLow,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(20),
+              side: BorderSide(color: cs.outlineVariant.withAlpha(140)),
+            ),
+            child: InkWell(
+              borderRadius: BorderRadius.circular(20),
+              onTap: _openDecksPage,
+              child: Padding(
+                padding: const EdgeInsets.all(14),
+                child: Column(
+                  children: [
+                    Row(
+                      children: [
+                        Container(
+                          width: 42,
+                          height: 42,
+                          decoration: BoxDecoration(
+                            color: cs.primaryContainer,
+                            borderRadius: BorderRadius.circular(13),
+                          ),
+                          child: Icon(
+                            Icons.library_books_rounded,
+                            color: cs.primary,
+                            size: 22,
+                          ),
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              const Text(
+                                '我的词库与管理中心',
+                                style: TextStyle(
+                                  fontSize: 15,
+                                  fontWeight: FontWeight.w800,
+                                ),
+                              ),
+                              const SizedBox(height: 2),
+                              Text(
+                                '共 ${store.decks.length} 个词库组 · 已解锁 ${store.cards.length} 词 · 自由分类/增删/导入导出',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  color: cs.onSurfaceVariant,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        const Icon(Icons.chevron_right_rounded),
+                      ],
+                    ),
+                    const SizedBox(height: 10),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: FilledButton.tonalIcon(
+                            onPressed: _openDecksPage,
+                            style: FilledButton.styleFrom(
+                              visualDensity: VisualDensity.compact,
+                            ),
+                            icon: const Icon(Icons.folder_open_rounded, size: 16),
+                            label: const Text(
+                              '全部词库',
+                              style: TextStyle(fontSize: 12),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: OutlinedButton.icon(
+                            onPressed: () => showDeckFormDialog(context),
+                            style: OutlinedButton.styleFrom(
+                              visualDensity: VisualDensity.compact,
+                            ),
+                            icon: const Icon(Icons.add_rounded, size: 16),
+                            label: const Text(
+                              '新增词库',
+                              style: TextStyle(fontSize: 12),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: OutlinedButton.icon(
+                            onPressed: () => showAiDeckGeneratorSheet(context),
+                            style: OutlinedButton.styleFrom(
+                              visualDensity: VisualDensity.compact,
+                            ),
+                            icon: const Icon(Icons.auto_awesome_rounded, size: 15),
+                            label: const Text(
+                              'AI生成',
+                              style: TextStyle(fontSize: 12),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
               ),
             ),
           ),
@@ -439,63 +672,83 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 }
 
-class _QuickModeCard extends StatelessWidget {
+/// 红底「🔥 巩固实战营」内部的高对比度半透明操作按钮
+class _RedCampActionTile extends StatelessWidget {
   final IconData icon;
-  final Color color;
   final String title;
   final String subtitle;
+  final int badgeCount;
   final VoidCallback onTap;
 
-  const _QuickModeCard({
+  const _RedCampActionTile({
     required this.icon,
-    required this.color,
     required this.title,
     required this.subtitle,
+    this.badgeCount = 0,
     required this.onTap,
   });
 
   @override
   Widget build(BuildContext context) {
-    return Card(
+    return Material(
+      color: Colors.white.withAlpha(36),
+      borderRadius: BorderRadius.circular(15),
       child: InkWell(
         onTap: onTap,
-        borderRadius: BorderRadius.circular(20),
-        child: Padding(
-          padding: const EdgeInsets.all(14),
-          child: Row(
+        borderRadius: BorderRadius.circular(15),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 11),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(15),
+            border: Border.all(color: Colors.white.withAlpha(65)),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Container(
-                width: 42,
-                height: 42,
-                decoration: BoxDecoration(
-                  color: color.withAlpha(32),
-                  borderRadius: BorderRadius.circular(14),
-                ),
-                child: Icon(icon, color: color, size: 22),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Icon(icon, color: Colors.white, size: 20),
+                  if (badgeCount > 0)
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 6,
+                        vertical: 1,
+                      ),
+                      decoration: BoxDecoration(
+                        color: Colors.white,
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                      child: Text(
+                        '$badgeCount',
+                        style: const TextStyle(
+                          color: Color(0xFFDF1F44),
+                          fontSize: 10,
+                          fontWeight: FontWeight.w900,
+                        ),
+                      ),
+                    ),
+                ],
               ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      title,
-                      style: const TextStyle(
-                        fontWeight: FontWeight.w700,
-                        fontSize: 15,
-                      ),
-                    ),
-                    const SizedBox(height: 2),
-                    Text(
-                      subtitle,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: 11,
-                        color: Theme.of(context).colorScheme.onSurfaceVariant,
-                      ),
-                    ),
-                  ],
+              const SizedBox(height: 8),
+              Text(
+                title,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  color: Colors.white,
+                  fontWeight: FontWeight.w800,
+                  fontSize: 14,
+                ),
+              ),
+              const SizedBox(height: 2),
+              Text(
+                subtitle,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  color: Colors.white.withAlpha(220),
+                  fontSize: 10,
                 ),
               ),
             ],
@@ -656,7 +909,6 @@ class _DailyPlanCard extends StatelessWidget {
                 ),
               ],
               const SizedBox(height: 10),
-              // 每个每日计划独立内置的傻瓜式一键联动操作条（只针对本词库精准导出/精准吸词入库）
               Row(
                 children: [
                   Expanded(

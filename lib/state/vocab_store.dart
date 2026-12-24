@@ -166,21 +166,9 @@ class VocabStore extends ChangeNotifier {
         // 检查是否满足「前一批次已完成练习且已到次日」条件，自动解锁下一批新词
         await checkAndRunDailyAutoUpdates();
 
-        // 若今日批次词数与当前设定的 dailyBatchSize 不一致（例如旧版已改词量未同步），立即对齐
-        final todayKey = StudyDateUtils.todayKey();
-        bool reconciled = false;
-        for (int i = 0; i < _decks.length; i++) {
-          final d = _decks[i];
-          if (d.hasWordPool &&
-              d.dailyAutoUpdate &&
-              d.currentBatchDateKey == todayKey &&
-              d.currentBatchCardIds.length != d.dailyBatchSize) {
-            await _reconcileCurrentBatchToSize(i);
-            reconciled = true;
-          }
-        }
-        if (reconciled) {
-          await _persistDecksAndCards();
+        // 启动自检：若任意每日更新词库的批次数量与设定 dailyBatchSize 不一致（或老版本残留多余未学卡片如词组 80 条），立即对齐
+        if (await _sanitizeAutoUpdateDecks()) {
+          await _persistAll();
         }
       }
     } catch (e) {
@@ -467,6 +455,7 @@ class VocabStore extends ChangeNotifier {
 
     notifyListeners();
     await _persistDecksAndCards();
+    await _storage.saveDeletedCards(_deletedCards);
     _scheduleAutoSync();
   }
 
@@ -501,21 +490,101 @@ class VocabStore extends ChangeNotifier {
       if (decksChanged) _storage.saveCards(_cards),
     ]);
     if (decksChanged) {
+      await _storage.saveDeletedCards(_deletedCards);
       _scheduleAutoSync();
     }
   }
 
+  /// 对全部每日自动更新词库进行一致性校验与修复（清理旧版迁移残留的冗余未学卡片、对齐批次词量）
+  Future<bool> _sanitizeAutoUpdateDecks() async {
+    bool changed = false;
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    for (int i = 0; i < _decks.length; i++) {
+      final d = _decks[i];
+      if (!d.hasWordPool || !d.dailyAutoUpdate) continue;
+
+      final deckCards = cardsInDeck(d.id);
+      final validBatchIds = d.currentBatchCardIds
+          .where((id) => deckCards.any((c) => c.id == id))
+          .toList();
+
+      // 清理旧版本迁移/同步残留的不在当前批次内且从未学过也未收藏的冗余卡片（解决如常见词组多出 60 条变“学 80”问题）
+      final batchSet = validBatchIds.toSet();
+      final orphanUnstudied = deckCards
+          .where(
+            (c) =>
+                !batchSet.contains(c.id) &&
+                c.lastReviewedAt == null &&
+                !c.isStarred,
+          )
+          .toList();
+      if (orphanUnstudied.isNotEmpty) {
+        final removeIds = orphanUnstudied.map((c) => c.id).toSet();
+        _cards.removeWhere((c) => removeIds.contains(c.id));
+        for (final id in removeIds) {
+          _deletedCards[id] = nowMs;
+        }
+        changed = true;
+      }
+
+      if (validBatchIds.length != d.currentBatchCardIds.length) {
+        _decks[i] = d.copyWith(
+          currentBatchCardIds: validBatchIds,
+          updatedAt: nowMs,
+        );
+        changed = true;
+      }
+
+      final updatedDeck = _decks[i];
+      final batchCards = _cards
+          .where((c) => updatedDeck.currentBatchCardIds.contains(c.id))
+          .toList();
+      final hasUnstudiedInBatch =
+          batchCards.any((c) => c.lastReviewedAt == null);
+      if (updatedDeck.currentBatchCardIds.length != updatedDeck.dailyBatchSize &&
+          (hasUnstudiedInBatch ||
+              updatedDeck.currentBatchCardIds.length <
+                  updatedDeck.dailyBatchSize)) {
+        await _reconcileCurrentBatchToSize(i);
+        changed = true;
+      }
+    }
+    return changed;
+  }
+
   /// 核心同步方法：将词库当前批次的词数实时对齐到最新的 dailyBatchSize
   /// - 若新目标大于当前批次：立即从离线词池补足差额
-  /// - 若新目标小于当前批次：将多余且尚未学习/未收藏的新词安全退回离线词池并精准回退游标
+  /// - 若新目标小于当前批次：将多余且尚未学习/未收藏的新词安全退回离线词池、记录墓碑防同步回弹，并同步刷新进度
   Future<void> _reconcileCurrentBatchToSize(int deckIdx) async {
     final deck = _decks[deckIdx];
     if (!deck.hasWordPool) return;
 
     final targetSize = deck.dailyBatchSize;
-    final currentIds = List<String>.from(deck.currentBatchCardIds);
+    final cardById = {for (final c in _cards) c.id: c};
+    final currentIds = deck.currentBatchCardIds
+        .where((id) => cardById.containsKey(id))
+        .toList();
     final currentLen = currentIds.length;
     final nowMs = DateTime.now().millisecondsSinceEpoch;
+
+    // 顺手清理不在当前批次内且未学/未收藏的冗余卡片（防止老数据“学 80”）
+    final batchSet = currentIds.toSet();
+    final orphanIds = _cards
+        .where(
+          (c) =>
+              c.deckId == deck.id &&
+              !batchSet.contains(c.id) &&
+              c.lastReviewedAt == null &&
+              !c.isStarred,
+        )
+        .map((c) => c.id)
+        .toSet();
+    if (orphanIds.isNotEmpty) {
+      _cards.removeWhere((c) => orphanIds.contains(c.id));
+      for (final oid in orphanIds) {
+        _deletedCards[oid] = nowMs;
+      }
+    }
 
     if (targetSize > currentLen && deck.hasMorePoolWords) {
       // 调大：立刻从词池补齐差额
@@ -544,9 +613,8 @@ class VocabStore extends ChangeNotifier {
         );
       }
     } else if (targetSize < currentLen) {
-      // 调小：优先从批次尾部退回尚未学习且未收藏的新词，已学过的词绝不删除
+      // 调小：优先从批次尾部退回尚未学习的新词（即使已被标星仅保留已学词，保证用户减到 10 个时立刻变成 10 个）
       final excess = currentLen - targetSize;
-      final cardById = {for (final c in _cards) c.id: c};
       final toRemoveIds = <String>{};
 
       for (int i = currentIds.length - 1;
@@ -558,17 +626,34 @@ class VocabStore extends ChangeNotifier {
           toRemoveIds.add(cid);
         }
       }
+      // 如果因为标星原因仍超出目标，继续退回未学卡
+      if (toRemoveIds.length < excess) {
+        for (int i = currentIds.length - 1;
+            i >= 0 && toRemoveIds.length < excess;
+            i--) {
+          final cid = currentIds[i];
+          final card = cardById[cid];
+          if (card != null && card.lastReviewedAt == null) {
+            toRemoveIds.add(cid);
+          }
+        }
+      }
 
       if (toRemoveIds.isNotEmpty) {
         _cards.removeWhere((c) => toRemoveIds.contains(c.id));
+        // 关键：记录软删除墓碑，彻底防止飞牛云同步把退回的卡片又拉回来！
+        for (final rid in toRemoveIds) {
+          _deletedCards[rid] = nowMs;
+        }
         final remainingIds =
             currentIds.where((id) => !toRemoveIds.contains(id)).toList();
-        final newReleased = max(0, deck.poolReleasedCount - toRemoveIds.length);
+        final newReleased = max(
+          cardsInDeck(deck.id).length,
+          max(0, deck.poolReleasedCount - toRemoveIds.length),
+        );
 
-        // 检查缩减后剩余的批次卡片是否已经全部学完
-        final remainingCards = _cards
-            .where((c) => remainingIds.contains(c.id))
-            .toList();
+        final remainingCards =
+            _cards.where((c) => remainingIds.contains(c.id)).toList();
         final nowAllDone = remainingCards.isNotEmpty &&
             remainingCards.every((c) => c.lastReviewedAt != null);
 
@@ -577,7 +662,8 @@ class VocabStore extends ChangeNotifier {
           currentBatchCardIds: remainingIds,
           lastBatchCompletedDateKey: nowAllDone
               ? (deck.lastBatchCompletedDateKey ?? StudyDateUtils.todayKey())
-              : deck.lastBatchCompletedDateKey,
+              : null,
+          clearLastBatchCompletedDateKey: !nowAllDone,
           updatedAt: nowMs,
         );
       }
@@ -612,10 +698,45 @@ class VocabStore extends ChangeNotifier {
     return _cards.where((c) => c.deckId == deckId).toList();
   }
 
+  /// 词库今日待学数量：
+  /// - 对开启每日自动更新的大词池，精准显示「当前批次未学词 + 已到期历史复习词」（绝不会把冗余未学词算成“学 80”）
   int dueCountForDeck(String deckId) {
     final now = DateTime.now();
+    final deck = deckById(deckId);
+    if (deck != null && deck.hasWordPool && deck.dailyAutoUpdate) {
+      final batchSet = deck.currentBatchCardIds.toSet();
+      return _cards.where((c) {
+        if (c.deckId != deckId) return false;
+        if (c.lastReviewedAt == null) {
+          return batchSet.contains(c.id);
+        }
+        return c.isDue(now);
+      }).length;
+    }
     return _cards.where((c) => c.deckId == deckId && c.isDue(now)).length;
   }
+
+  /// 获取用户真正已经学过的卡片（至少在翻卡中学习/复习过 1 次），用于与每日计划联动的巩固测验
+  List<VocabCard> learnedCards({String? deckId, bool dailyPlanOnly = false}) {
+    final dailyDeckIds = dailyPlanOnly
+        ? _decks
+            .where((d) => d.hasWordPool && d.dailyAutoUpdate)
+            .map((d) => d.id)
+            .toSet()
+        : null;
+    return _cards.where((c) {
+      if (c.lastReviewedAt == null) return false;
+      if (deckId != null && c.deckId != deckId) return false;
+      if (dailyDeckIds != null && !dailyDeckIds.contains(c.deckId)) {
+        return false;
+      }
+      return true;
+    }).toList();
+  }
+
+  /// 全局已学总词数（用于巩固实战营角标）
+  int get totalLearnedCount =>
+      _cards.where((c) => c.lastReviewedAt != null).length;
 
   int masteredCountForDeck(String deckId) {
     return _cards
@@ -734,14 +855,19 @@ class VocabStore extends ChangeNotifier {
   }
 
   /// 构建测验题目集（选择题 / 拼写练习）
+  /// V5.0 严格与每日计划联动：默认 [learnedOnly] = true，只从「已经学过」的单词中抽考，绝不出现没学过的生词！
   List<VocabCard> buildQuizCards({
     String? deckId,
     bool notebookOnly = false,
+    bool learnedOnly = true,
     int limit = 15,
   }) {
     final pool = _cards.where((c) {
       if (deckId != null && c.deckId != deckId) return false;
       if (notebookOnly && !c.isInNotebook) return false;
+      if (learnedOnly && !notebookOnly && c.lastReviewedAt == null) {
+        return false;
+      }
       return true;
     }).toList();
 
@@ -850,6 +976,44 @@ class VocabStore extends ChangeNotifier {
       card.word,
       locale: locale,
       speechRate: slowRate,
+    );
+  }
+
+  /// 合读单个音节/词块（点击彩色音节积木块或逐段拼读时，将本段字母合起来读出）
+  Future<bool> speakSyllable(
+    String syllableLetters,
+    VocabCard card, {
+    bool wait = false,
+  }) {
+    final cleaned = syllableLetters.trim();
+    if (cleaned.isEmpty) return Future.value(false);
+    final locale = resolveLocaleForCard(card);
+    final rate = (_settings.speechRate * 0.82).clamp(0.30, 0.46);
+    if (wait) {
+      return _tts.speakAndWait(
+        cleaned,
+        locale: locale,
+        speechRate: rate,
+        timeout: const Duration(milliseconds: 1400),
+      );
+    }
+    return _tts.speak(cleaned, locale: locale, speechRate: rate);
+  }
+
+  /// 慢速合读完整单词并等待播完
+  Future<bool> speakCardWordSlowAndWait(VocabCard card) {
+    final locale = resolveLocaleForCard(card);
+    final slowRate = (_settings.speechRate * 0.75).clamp(0.28, 0.42);
+    return _tts.speakAndWait(card.word, locale: locale, speechRate: slowRate);
+  }
+
+  /// 原速合读完整单词并等待播完
+  Future<bool> speakCardWordAndWait(VocabCard card) {
+    final locale = resolveLocaleForCard(card);
+    return _tts.speakAndWait(
+      card.word,
+      locale: locale,
+      speechRate: _settings.speechRate,
     );
   }
 
@@ -1101,6 +1265,7 @@ class VocabStore extends ChangeNotifier {
     }
     notifyListeners();
     await _persistDecksAndCards();
+    await _storage.saveDeletedCards(_deletedCards);
     _scheduleAutoSync();
   }
 
@@ -1155,6 +1320,9 @@ class VocabStore extends ChangeNotifier {
 
       await _persistAll();
       await checkAndRunDailyAutoUpdates();
+      if (await _sanitizeAutoUpdateDecks()) {
+        await _persistAll();
+      }
       return result.message;
     } catch (e) {
       final errMsg = '同步失败：$e';

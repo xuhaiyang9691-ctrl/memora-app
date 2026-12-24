@@ -75,6 +75,46 @@ class TtsService {
     }
   }
 
+  /// 朗读指定文本并等待播放结束（用于音节合读与整词连读顺序衔接）
+  Future<bool> speakAndWait(
+    String text, {
+    required String locale,
+    double? speechRate,
+    Duration timeout = const Duration(milliseconds: 2400),
+  }) async {
+    final cleaned = _cleanTextForSpeech(text);
+    if (cleaned.isEmpty) return false;
+
+    try {
+      await _ensureInitialized();
+      await _tts.stop();
+
+      if (speechRate != null && (speechRate - _speechRate).abs() > 0.01) {
+        _speechRate = speechRate.clamp(0.25, 0.85);
+        await _tts.setSpeechRate(_speechRate);
+      }
+
+      if (_currentLocale != locale) {
+        await _tts.setLanguage(locale);
+        _currentLocale = locale;
+      }
+
+      try {
+        await _tts.awaitSpeakCompletion(true);
+      } catch (_) {}
+
+      await _tts.speak(cleaned).timeout(timeout, onTimeout: () {});
+      return true;
+    } catch (e) {
+      debugPrint('TTS 顺序朗读失败 ($locale): $e');
+      return false;
+    } finally {
+      try {
+        await _tts.awaitSpeakCompletion(false);
+      } catch (_) {}
+    }
+  }
+
   /// 停止当前朗读
   Future<void> stop() async {
     try {

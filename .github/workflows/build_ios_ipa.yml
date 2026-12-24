@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       version_label:
-        description: 'IPA 文件版本号标签（默认 v4.0.0）'
+        description: 'IPA 文件版本号标签（默认 v5.0.0）'
         required: false
-        default: 'v4.0.0'
+        default: 'v5.0.0'
   push:
     tags:
       - 'v*'

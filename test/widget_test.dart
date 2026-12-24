@@ -5,7 +5,7 @@ import 'package:vocab_deck/main.dart';
 import 'package:vocab_deck/state/vocab_store.dart';
 
 void main() {
-  testWidgets('VocabDeckApp V4.0 启动并验证五标签底栏（学习/查词/翻译/AI外教/词库）、联动入口与统计页',
+  testWidgets('VocabDeckApp V5.0 启动并验证四栏底栏、红底巩固实战营与学习页词库集成入口',
       (WidgetTester tester) async {
     SharedPreferences.setMockInitialValues({});
     final store = VocabStore();
@@ -14,42 +14,39 @@ void main() {
     await tester.pumpWidget(VocabDeckApp(store: store));
     await tester.pumpAndSettle();
 
-    // 学习页专注每日学习，3 个每日计划卡片各自内置「一键发给 Gemini 练」与「一键吸入新词」
-    expect(find.text('Memora'), findsOneWidget);
-    expect(find.text('我的词库组'), findsNothing);
-    expect(find.text('一键发给 Gemini 练'), findsAtLeastNWidgets(1));
-    expect(find.text('一键吸入新词'), findsAtLeastNWidgets(1));
-    await tester.scrollUntilVisible(
-      find.text('日语常用核心词汇'),
-      200,
-      scrollable: find.byType(Scrollable).first,
-    );
-    expect(find.text('日语常用核心词汇'), findsOneWidget);
-    expect(find.text('🌸 零基础'), findsOneWidget);
-
-    // 验证底部导航栏 5 个入口全部就位（AI外教成为独立一级 Tab）
+    // 验证底部导航栏精简为 4 栏（词库已整合到学习页）
     final navBar = find.byType(NavigationBar);
     expect(navBar, findsOneWidget);
     expect(find.descendant(of: navBar, matching: find.text('学习')), findsOneWidget);
     expect(find.descendant(of: navBar, matching: find.text('查词')), findsOneWidget);
     expect(find.descendant(of: navBar, matching: find.text('翻译')), findsOneWidget);
     expect(find.descendant(of: navBar, matching: find.text('AI外教')), findsOneWidget);
-    expect(find.descendant(of: navBar, matching: find.text('词库')), findsOneWidget);
+    expect(find.descendant(of: navBar, matching: find.text('词库')), findsNothing);
 
-    // 切换到「AI外教」页
-    await tester.tap(find.descendant(of: navBar, matching: find.text('AI外教')));
-    await tester.pumpAndSettle();
-    expect(find.text('Gemini AI 外教'), findsOneWidget);
+    // 验证红底「巩固实战营」包含三大合并入口
+    expect(find.text('Memora'), findsOneWidget);
+    expect(find.text('巩固实战营'), findsOneWidget);
+    expect(find.text('选词快测'), findsOneWidget);
+    expect(find.text('拼写听写'), findsOneWidget);
+    expect(find.text('错题生词'), findsOneWidget);
 
-    // 切换到「词库」页：验证「我的词库组」「AI生成」「吸词」与常见英语词组均已就位
-    await tester.tap(find.descendant(of: navBar, matching: find.text('词库')));
+    // 滚动到学习页最下方，验证词库管理集成入口与日语零基础按钮
+    await tester.scrollUntilVisible(
+      find.text('我的词库与管理中心'),
+      250,
+      scrollable: find.byType(Scrollable).first,
+    );
+    expect(find.text('我的词库与管理中心'), findsOneWidget);
+    expect(find.text('🌸 零基础'), findsOneWidget);
+
+    // 点击「我的词库与管理中心」可进入完整词库管理页
+    await tester.tap(find.text('我的词库与管理中心'));
     await tester.pumpAndSettle();
     expect(find.text('我的词库组'), findsOneWidget);
-    expect(find.text('AI生成'), findsOneWidget);
-    expect(find.text('吸词'), findsOneWidget);
-    expect(find.text('英语高频核心词汇'), findsOneWidget);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
 
-    // 切换到「查词」与「翻译」页确认无渲染异常
+    // 验证其他底栏页面正常切换
     await tester.tap(find.descendant(of: navBar, matching: find.text('查词')));
     await tester.pumpAndSettle();
     expect(find.text('全库查词'), findsOneWidget);
@@ -58,12 +55,9 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Gemini精翻'), findsOneWidget);
 
-    // 切回「学习」页，点击右上角「学习统计与全局设置」图标验证可进入统计与 Gemini 设置
-    await tester.tap(find.descendant(of: navBar, matching: find.text('学习')));
+    await tester.tap(find.descendant(of: navBar, matching: find.text('AI外教')));
     await tester.pumpAndSettle();
-    await tester.tap(find.byTooltip('学习统计与全局设置'));
-    await tester.pumpAndSettle();
-    expect(find.text('学习统计与设置'), findsOneWidget);
+    expect(find.text('Gemini AI 外教'), findsOneWidget);
 
     store.dispose();
   });

@@ -46,9 +46,11 @@ class _ChoiceQuizScreenState extends State<ChoiceQuizScreen> {
   void _startQuiz() {
     final store = AppScope.read(context);
     final limit = store.settings.dailyGoal.clamp(5, 50);
+    // V5.0 严格与每日计划联动：只从「已学过」的单词中抽题，绝不考未学过的生词
     final items = store.buildQuizCards(
       deckId: widget.deckId,
       notebookOnly: widget.notebookOnly,
+      learnedOnly: true,
       limit: limit,
     );
     setState(() {
@@ -110,7 +112,42 @@ class _ChoiceQuizScreenState extends State<ChoiceQuizScreen> {
     if (_questions.isEmpty) {
       return Scaffold(
         appBar: AppBar(title: Text(widget.title)),
-        body: const Center(child: Text('当前词库卡片不足，无法生成选择题')),
+        body: Center(
+          child: Padding(
+            padding: const EdgeInsets.all(28),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(
+                  Icons.school_outlined,
+                  size: 56,
+                  color: cs.onSurfaceVariant,
+                ),
+                const SizedBox(height: 14),
+                const Text(
+                  '暂无已学过的单词可抽考',
+                  style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800),
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  '选词快测已与每日更新计划严格联动，只抽考你已经背过的词，绝不出现生词。\n请先返回「学习」页完成一组翻卡学习再来挑战吧！',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                    fontSize: 13,
+                    color: cs.onSurfaceVariant,
+                    height: 1.5,
+                  ),
+                ),
+                const SizedBox(height: 20),
+                FilledButton.icon(
+                  onPressed: () => Navigator.of(context).pop(),
+                  icon: const Icon(Icons.arrow_back_rounded, size: 18),
+                  label: const Text('返回学习页背单词'),
+                ),
+              ],
+            ),
+          ),
+        ),
       );
     }
 
