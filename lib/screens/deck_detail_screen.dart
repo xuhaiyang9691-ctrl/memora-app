@@ -4,9 +4,11 @@ import '../models/study_stats.dart';
 import '../models/vocab_card.dart';
 import '../state/app_scope.dart';
 import '../theme/app_theme.dart';
+import '../widgets/app_refresh_wrapper.dart';
 import '../widgets/card_form_dialog.dart';
 import '../widgets/daily_count_dialog.dart';
 import '../widgets/deck_form_dialog.dart';
+import '../widgets/gemini_bridge_sheet.dart';
 import '../widgets/import_export_sheet.dart';
 import 'choice_quiz_screen.dart';
 import 'flashcard_study_screen.dart';
@@ -52,6 +54,65 @@ class _DeckDetailScreenState extends State<DeckDetailScreen> {
     }
   }
 
+  Future<void> _showResetDeckSheet({
+    required String deckId,
+    required String deckName,
+    required bool hasDailyBatch,
+  }) async {
+    final choice = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Row(
+          children: [
+            Icon(Icons.restart_alt_rounded, color: AppTheme.warningColor),
+            SizedBox(width: 8),
+            Text('重置学习进度'),
+          ],
+        ),
+        content: Text(
+          hasDailyBatch
+              ? '手滑误点了还没学的单词？你可以选择只把《$deckName》的「本批今日词」重置为未学（保留往期记录），或者重置整个词库。'
+              : '确定把《$deckName》中所有单词重置为「未学习」状态吗？',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('取消'),
+          ),
+          if (hasDailyBatch)
+            FilledButton.tonal(
+              onPressed: () => Navigator.of(ctx).pop('batch'),
+              child: const Text('仅重置本批今日词'),
+            ),
+          FilledButton(
+            style: FilledButton.styleFrom(
+              backgroundColor: AppTheme.warningColor,
+            ),
+            onPressed: () => Navigator.of(ctx).pop('all'),
+            child: Text(hasDailyBatch ? '重置全部进度' : '确认重置'),
+          ),
+        ],
+      ),
+    );
+    if (!mounted || choice == null) return;
+    final store = AppScope.read(context);
+    if (choice == 'batch') {
+      await store.resetCurrentBatchProgress(deckId);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('已将《$deckName》本批今日词重置为未学习')),
+        );
+      }
+    } else if (choice == 'all') {
+      await store.resetDeckProgress(deckId);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('已将《$deckName》全部进度重置为未学习')),
+        );
+      }
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final store = AppScope.of(context);
@@ -85,6 +146,15 @@ class _DeckDetailScreenState extends State<DeckDetailScreen> {
         title: Text(deck.name),
         actions: [
           IconButton(
+            tooltip: '重置学习进度（误触恢复未学）',
+            onPressed: () => _showResetDeckSheet(
+              deckId: deck.id,
+              deckName: deck.name,
+              hasDailyBatch: batchStatus != null,
+            ),
+            icon: const Icon(Icons.restart_alt_rounded),
+          ),
+          IconButton(
             tooltip: '导入 / 导出',
             onPressed: () => showImportExportSheet(context, focusedDeck: deck),
             icon: const Icon(Icons.import_export_rounded),
@@ -109,9 +179,12 @@ class _DeckDetailScreenState extends State<DeckDetailScreen> {
         icon: const Icon(Icons.add_rounded),
         label: const Text('添加卡片'),
       ),
-      body: ListView(
-        padding: const EdgeInsets.fromLTRB(16, 6, 16, 92),
-        children: [
+      body: RefreshIndicator(
+        onRefresh: () => triggerAppPullRefresh(context),
+        child: ListView(
+          physics: const AlwaysScrollableScrollPhysics(),
+          padding: const EdgeInsets.fromLTRB(16, 6, 16, 92),
+          children: [
           // 词库概览卡片
           Card(
             child: Padding(
@@ -232,6 +305,73 @@ class _DeckDetailScreenState extends State<DeckDetailScreen> {
                                 },
                           icon: const Icon(Icons.keyboard_outlined, size: 18),
                           label: const Text('拼写'),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                  // 词库模块内部的 Gemini 客户端一键联动与吸词入口（从首页迁入此处，保持首页清爽简洁）
+                  Row(
+                    children: [
+                      Expanded(
+                        child: FilledButton.icon(
+                          onPressed: () => quickExportTodayToGemini(
+                            context,
+                            deckId: deck.id,
+                          ),
+                          style: FilledButton.styleFrom(
+                            backgroundColor: accent,
+                            foregroundColor: Colors.white,
+                            visualDensity: VisualDensity.compact,
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 10,
+                              vertical: 9,
+                            ),
+                          ),
+                          icon: const Icon(
+                            Icons.rocket_launch_rounded,
+                            size: 15,
+                          ),
+                          label: const Text(
+                            '一键发给 Gemini 练',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: OutlinedButton.icon(
+                          onPressed: () => quickImportFromGeminiText(
+                            context,
+                            defaultTargetDeckId: deck.id,
+                          ),
+                          style: OutlinedButton.styleFrom(
+                            foregroundColor: accent,
+                            side: BorderSide(color: accent.withAlpha(110)),
+                            visualDensity: VisualDensity.compact,
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 10,
+                              vertical: 9,
+                            ),
+                          ),
+                          icon: const Icon(
+                            Icons.content_paste_go_rounded,
+                            size: 15,
+                          ),
+                          label: const Text(
+                            '一键吸入新词',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
                         ),
                       ),
                     ],
@@ -393,6 +533,7 @@ class _DeckDetailScreenState extends State<DeckDetailScreen> {
           else
             ...filtered.map((card) => _DeckWordTile(card: card)),
         ],
+        ),
       ),
     );
   }
@@ -560,10 +701,39 @@ class _DeckWordTile extends StatelessWidget {
                   ),
                   onPressed: () => store.toggleStar(card.id),
                 ),
+                if (card.lastReviewedAt != null)
+                  IconButton(
+                    tooltip: '重置为未学习（手滑误触恢复）',
+                    icon: const Icon(
+                      Icons.restart_alt_rounded,
+                      size: 20,
+                      color: AppTheme.warningColor,
+                    ),
+                    onPressed: () async {
+                      await store.resetCardProgress(card.id);
+                      if (context.mounted) {
+                        ScaffoldMessenger.of(context)
+                          ..hideCurrentSnackBar()
+                          ..showSnackBar(
+                            SnackBar(
+                              content: Text('已将“${card.word}”重置为未学习'),
+                              duration: const Duration(seconds: 2),
+                            ),
+                          );
+                      }
+                    },
+                  ),
                 PopupMenuButton<String>(
                   iconSize: 20,
                   onSelected: (v) async {
-                    if (v == 'edit') {
+                    if (v == 'reset') {
+                      await store.resetCardProgress(card.id);
+                      if (context.mounted) {
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          SnackBar(content: Text('已将“${card.word}”重置为未学习')),
+                        );
+                      }
+                    } else if (v == 'edit') {
                       await showCardFormDialog(
                         context,
                         deckId: card.deckId,
@@ -573,9 +743,14 @@ class _DeckWordTile extends StatelessWidget {
                       await store.deleteCard(card.id);
                     }
                   },
-                  itemBuilder: (_) => const [
-                    PopupMenuItem(value: 'edit', child: Text('编辑卡片')),
-                    PopupMenuItem(
+                  itemBuilder: (_) => [
+                    if (card.lastReviewedAt != null)
+                      const PopupMenuItem(
+                        value: 'reset',
+                        child: Text('重置为未学习'),
+                      ),
+                    const PopupMenuItem(value: 'edit', child: Text('编辑卡片')),
+                    const PopupMenuItem(
                       value: 'delete',
                       child: Text(
                         '删除卡片',

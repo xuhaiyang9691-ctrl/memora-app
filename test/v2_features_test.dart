@@ -33,10 +33,10 @@ void main() {
       final store = VocabStore();
       await store.initialize();
 
-      // 验证英语 6000 词池与日语 3000 词池均已绑定并释放首批 20 词
+      // 验证英语 8000 词池与日语 3000 词池均已绑定并释放首批 20 词
       final enDeck = store.deckById('deck_en_core')!;
       final jaDeck = store.deckById('deck_ja_n5n4')!;
-      expect(enDeck.poolTotalCount, 6000);
+      expect(enDeck.poolTotalCount, 8000);
       expect(enDeck.poolReleasedCount, 20);
       expect(jaDeck.poolTotalCount, 3000);
       expect(jaDeck.poolReleasedCount, 20);
@@ -50,11 +50,27 @@ void main() {
       expect(store.cardsInDeck('deck_en_core').length, 20);
       expect(store.cardsInDeck('deck_ja_n5n4').length, 20);
 
-      // 场景 2：今天把英语词库当前批次 20 词全部学完
+      // 场景 2：今天把英语词库当前批次 20 词全部学完，但还没完成选词快测与拼写听写 -> 次日仍不更新！
       final today = DateTime.now();
       for (final cardId in store.deckById('deck_en_core')!.currentBatchCardIds) {
         await store.submitSm2Review(cardId, ReviewQuality.good, now: today);
       }
+      expect(store.deckById('deck_en_core')!.lastBatchCompletedDateKey, isNull);
+      expect(await store.checkAndRunDailyAutoUpdates(now: tomorrow), isEmpty);
+
+      // 完成选词快测 + 拼写听写两道测验关 -> 锁定本批三关全部通关！
+      await store.markQuizSessionCompleted(
+        isSpelling: false,
+        deckId: 'deck_en_core',
+        now: today,
+      );
+      expect(store.deckById('deck_en_core')!.lastBatchCompletedDateKey, isNull);
+
+      await store.markQuizSessionCompleted(
+        isSpelling: true,
+        deckId: 'deck_en_core',
+        now: today,
+      );
       expect(store.deckById('deck_en_core')!.lastBatchCompletedDateKey, isNotNull);
 
       // 同一天再次检查：不会提前释放下一批

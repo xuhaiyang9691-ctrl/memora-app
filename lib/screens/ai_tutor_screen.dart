@@ -5,6 +5,7 @@ import '../services/gemini_bridge_service.dart';
 import '../services/voice_input_service.dart';
 import '../state/app_scope.dart';
 import '../theme/app_theme.dart';
+import '../widgets/app_refresh_wrapper.dart';
 import '../widgets/gemini_bridge_sheet.dart';
 import 'ai_settings_screen.dart';
 
@@ -51,9 +52,10 @@ class _AiTutorScreenState extends State<AiTutorScreen> {
 
     final store = AppScope.read(context);
     if (!store.aiConfig.isConfigured) {
+      final providerName = store.aiConfig.provider.label;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: const Text('尚未配置 Gemini API Key，点右侧 30 秒免费配置即可开聊！'),
+          content: Text('尚未配置 $providerName API Key，点右侧快速配置或切换到已配好的模型即可开聊！'),
           action: SnackBarAction(
             label: '去配置',
             onPressed: () {
@@ -174,11 +176,13 @@ class _AiTutorScreenState extends State<AiTutorScreen> {
     final store = AppScope.of(context);
     final cs = Theme.of(context).colorScheme;
     final messages = store.tutorMessages;
-    final configured = store.aiConfig.isConfigured;
+    final aiConfig = store.aiConfig;
+    final configured = aiConfig.isConfigured;
+    final activeProvider = aiConfig.provider;
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Gemini AI 外教'),
+        title: const Text('AI 外教'),
         actions: [
           IconButton(
             tooltip: '一键发今日词给官方 Gemini 客户端 / 吸词回流',
@@ -199,7 +203,7 @@ class _AiTutorScreenState extends State<AiTutorScreen> {
               },
             ),
           IconButton(
-            tooltip: 'Gemini API 设置',
+            tooltip: 'AI 预设与 API Key 设置',
             icon: Icon(
               Icons.tune_rounded,
               color: configured ? AppTheme.successColor : AppTheme.warningColor,
@@ -216,6 +220,196 @@ class _AiTutorScreenState extends State<AiTutorScreen> {
       ),
       body: Column(
         children: [
+          // 顶部三大 AI 预设（DeepSeek / Gemini / OpenAI）+ 模型自由切换栏
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 4, 16, 6),
+            child: Row(
+              children: [
+                Expanded(
+                  child: SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: Row(
+                      children: AiProviderPreset.values.map((preset) {
+                        final selected = activeProvider == preset;
+                        final ready = aiConfig.hasKeyForProvider(preset);
+                        return Padding(
+                          padding: const EdgeInsets.only(right: 6),
+                          child: Material(
+                            color: selected
+                                ? cs.primary
+                                : cs.surfaceContainerLow,
+                            borderRadius: BorderRadius.circular(16),
+                            child: InkWell(
+                              borderRadius: BorderRadius.circular(16),
+                              onTap: () async {
+                                final next = aiConfig.switchProvider(preset);
+                                await store.updateAiConfig(next);
+                                if (context.mounted && !next.isConfigured) {
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    SnackBar(
+                                      content: Text(
+                                        '已切换到 ${preset.label}（${next.model}），请填入 API Key 即可使用',
+                                      ),
+                                      action: SnackBarAction(
+                                        label: '填 Key',
+                                        onPressed: () {
+                                          Navigator.of(context).push(
+                                            MaterialPageRoute<void>(
+                                              builder: (_) =>
+                                                  const AiSettingsScreen(),
+                                            ),
+                                          );
+                                        },
+                                      ),
+                                    ),
+                                  );
+                                }
+                              },
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 11,
+                                  vertical: 5,
+                                ),
+                                decoration: BoxDecoration(
+                                  borderRadius: BorderRadius.circular(16),
+                                  border: Border.all(
+                                    color: selected
+                                        ? cs.primary
+                                        : cs.outlineVariant,
+                                  ),
+                                ),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    if (ready) ...[
+                                      Container(
+                                        width: 6,
+                                        height: 6,
+                                        decoration: BoxDecoration(
+                                          color: selected
+                                              ? Colors.greenAccent
+                                              : AppTheme.successColor,
+                                          shape: BoxShape.circle,
+                                        ),
+                                      ),
+                                      const SizedBox(width: 5),
+                                    ],
+                                    Text(
+                                      preset.label,
+                                      softWrap: false,
+                                      style: TextStyle(
+                                        fontSize: 12,
+                                        fontWeight: FontWeight.w700,
+                                        color: selected
+                                            ? cs.onPrimary
+                                            : cs.onSurface,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ),
+                        );
+                      }).toList(),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 6),
+                // 当前预设模型一键自由切换菜单
+                PopupMenuButton<String>(
+                  tooltip: '自由选择 ${activeProvider.label} 模型',
+                  onSelected: (value) async {
+                    if (value == '__custom__') {
+                      Navigator.of(context).push(
+                        MaterialPageRoute<void>(
+                          builder: (_) => const AiSettingsScreen(),
+                        ),
+                      );
+                      return;
+                    }
+                    await store.updateAiConfig(aiConfig.selectModel(value));
+                  },
+                  itemBuilder: (_) => [
+                    ...activeProvider.recommendedModels.map(
+                      (m) => PopupMenuItem<String>(
+                        value: m,
+                        child: Row(
+                          children: [
+                            Icon(
+                              aiConfig.model == m
+                                  ? Icons.check_circle_rounded
+                                  : Icons.memory_rounded,
+                              size: 16,
+                              color: aiConfig.model == m
+                                  ? cs.primary
+                                  : cs.onSurfaceVariant,
+                            ),
+                            const SizedBox(width: 8),
+                            Text(
+                              m,
+                              style: TextStyle(
+                                fontSize: 13,
+                                fontWeight: aiConfig.model == m
+                                    ? FontWeight.w700
+                                    : FontWeight.normal,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                    const PopupMenuDivider(),
+                    const PopupMenuItem<String>(
+                      value: '__custom__',
+                      child: Row(
+                        children: [
+                          Icon(Icons.tune_rounded, size: 16),
+                          SizedBox(width: 8),
+                          Text('自定义模型 / 配置 Key...', style: TextStyle(fontSize: 13)),
+                        ],
+                      ),
+                    ),
+                  ],
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 5,
+                    ),
+                    decoration: BoxDecoration(
+                      color: cs.secondaryContainer.withAlpha(130),
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        ConstrainedBox(
+                          constraints: const BoxConstraints(maxWidth: 120),
+                          child: Text(
+                            aiConfig.model,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w700,
+                              color: cs.onSecondaryContainer,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 2),
+                        Icon(
+                          Icons.arrow_drop_down_rounded,
+                          size: 16,
+                          color: cs.onSecondaryContainer,
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+
           // 顶部 6 情景自适应圆角胶囊栏
           SingleChildScrollView(
             scrollDirection: Axis.horizontal,
@@ -278,8 +472,8 @@ class _AiTutorScreenState extends State<AiTutorScreen> {
                   Expanded(
                     child: Text(
                       configured
-                          ? '内置 ${store.aiConfig.model} 已就绪 · 也可一键联动官方客户端'
-                          : '未填 Key 也能用：直接联动你手机里的官方 Gemini Pro！',
+                          ? '当前 ${activeProvider.label} · ${aiConfig.model} 已就绪'
+                          : '未填 Key 也能用：支持一键联动官方 Gemini 或点上方切换 DeepSeek/OpenAI',
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
@@ -342,13 +536,16 @@ class _AiTutorScreenState extends State<AiTutorScreen> {
             ),
           ),
 
-          // 对话主区域
+          // 对话主区域（支持下拉刷新同步多设备进度与 AI 配置）
           Expanded(
-            child: messages.isEmpty
-                ? _buildWelcomeEmptyView(context, cs, configured)
-                : ListView.builder(
-                    controller: _scrollCtrl,
-                    padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
+            child: RefreshIndicator(
+              onRefresh: () => triggerAppPullRefresh(context),
+              child: messages.isEmpty
+                  ? _buildWelcomeEmptyView(context, cs, configured)
+                  : ListView.builder(
+                      controller: _scrollCtrl,
+                      physics: const AlwaysScrollableScrollPhysics(),
+                      padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
                     itemCount: messages.length + (_isSending ? 1 : 0),
                     itemBuilder: (_, idx) {
                       if (idx == messages.length) {
@@ -372,7 +569,7 @@ class _AiTutorScreenState extends State<AiTutorScreen> {
                                   ),
                                   const SizedBox(width: 8),
                                   Text(
-                                    'Gemini 外教思考中...',
+                                    '${activeProvider.label} 外教思考中...',
                                     style: TextStyle(
                                       fontSize: 12,
                                       color: cs.onSurfaceVariant,
@@ -387,6 +584,7 @@ class _AiTutorScreenState extends State<AiTutorScreen> {
                       return _buildBubble(context, cs, messages[idx]);
                     },
                   ),
+            ),
           ),
 
           // 底部输入框 + 语音按钮 + 发送按钮
@@ -426,7 +624,7 @@ class _AiTutorScreenState extends State<AiTutorScreen> {
                       decoration: InputDecoration(
                         hintText: _isListening
                             ? '正在听你开口说...'
-                            : '用英文/中文/日语和 Gemini 外教聊聊...',
+                            : '用英文/中文/日语和 ${activeProvider.label} 外教聊聊...',
                         isDense: true,
                         contentPadding: const EdgeInsets.symmetric(
                           horizontal: 14,
@@ -463,6 +661,7 @@ class _AiTutorScreenState extends State<AiTutorScreen> {
     ];
 
     return ListView(
+      physics: const AlwaysScrollableScrollPhysics(),
       padding: const EdgeInsets.fromLTRB(16, 10, 16, 24),
       children: [
         Card(
@@ -496,7 +695,9 @@ class _AiTutorScreenState extends State<AiTutorScreen> {
                       );
                     },
                     icon: const Icon(Icons.key_rounded, size: 17),
-                    label: const Text('30 秒配置免费 Gemini API Key 开启内置外教'),
+                    label: Text(
+                      '配置 ${AppScope.of(context).aiConfig.provider.label} API Key 开启内置外教',
+                    ),
                   ),
               ],
             ),

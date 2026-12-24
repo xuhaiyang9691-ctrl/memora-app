@@ -5,6 +5,7 @@ import '../models/vocab_deck.dart';
 import '../state/app_scope.dart';
 import '../theme/app_theme.dart';
 import '../widgets/ai_deck_generator_sheet.dart';
+import '../widgets/app_refresh_wrapper.dart';
 import '../widgets/daily_count_dialog.dart';
 import '../widgets/deck_form_dialog.dart';
 import '../widgets/gemini_bridge_sheet.dart';
@@ -61,6 +62,100 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
+  /// 校验每日闭环门禁：必须先完成今日翻卡学习，才能开启选词快测 / 拼写听写通关
+  void _handleStartDailyQuiz({required bool isSpelling}) {
+    final store = AppScope.read(context);
+    if (!store.canStartDailyQuiz()) {
+      final dailyDecks = store.autoUpdateDecks;
+      final firstUnfinished = dailyDecks.isNotEmpty ? dailyDecks.first : null;
+      showDialog<void>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Row(
+            children: [
+              Icon(Icons.lock_clock_rounded, color: Color(0xFFDF1F44)),
+              SizedBox(width: 8),
+              Expanded(child: Text('请先完成今日背词计划')),
+            ],
+          ),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text(
+                '当前学习闭环规则：\n① 背完本批每日新词 → ② 选词快测通关 → ③ 拼写听写通关 → 次日解锁新一轮更新。',
+                style: TextStyle(fontSize: 13, height: 1.5),
+              ),
+              const SizedBox(height: 12),
+              ...dailyDecks.map((d) {
+                final st = store.dailyBatchStatusForDeck(d.id);
+                final done = st?.doneCount ?? 0;
+                final total = st?.totalCount ?? d.dailyBatchSize;
+                return Padding(
+                  padding: const EdgeInsets.only(bottom: 6),
+                  child: Row(
+                    children: [
+                      const Icon(Icons.menu_book_rounded, size: 15),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Text(
+                          d.name,
+                          style: const TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                      Text(
+                        '已学 $done / $total 词',
+                        style: const TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w700,
+                          color: Color(0xFFDF1F44),
+                        ),
+                      ),
+                    ],
+                  ),
+                );
+              }),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(),
+              child: const Text('稍后再说'),
+            ),
+            if (firstUnfinished != null)
+              FilledButton.icon(
+                onPressed: () {
+                  Navigator.of(ctx).pop();
+                  Navigator.of(context).push(
+                    MaterialPageRoute<void>(
+                      builder: (_) => FlashcardStudyScreen(
+                        deckId: firstUnfinished.id,
+                        title: firstUnfinished.name,
+                      ),
+                    ),
+                  );
+                },
+                icon: const Icon(Icons.play_arrow_rounded, size: 18),
+                label: const Text('立即去背词'),
+              ),
+          ],
+        ),
+      );
+      return;
+    }
+
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => isSpelling
+            ? const SpellingQuizScreen(title: '已学词拼写听写')
+            : const ChoiceQuizScreen(title: '已学词选词快测'),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final store = AppScope.of(context);
@@ -70,7 +165,12 @@ class _HomeScreenState extends State<HomeScreen> {
     final goalProgress = dailyGoal > 0 ? today.reviewedCount / dailyGoal : 0.0;
     final dueTotal = store.totalDueCount;
     final learnedTotal = store.totalLearnedCount;
-    final notebookTotal = store.notebookCards.length;
+    final activeMistakeTotal = store.activeMistakeCards.length;
+    final pendingSecondCheckTotal = store.pendingSecondCheckCards.length;
+    final weeklyMistakeTotal = store.weeklyMistakeCards().length;
+    final canQuizToday = store.canStartDailyQuiz();
+    final choiceDoneToday = store.isDailyChoiceQuizDone;
+    final spellingDoneToday = store.isDailySpellingQuizDone;
     final syncConfigured = store.syncConfig.isConfigured;
 
     final dailyPlanDecks = store.decks
@@ -163,9 +263,12 @@ class _HomeScreenState extends State<HomeScreen> {
           ),
         ],
       ),
-      body: ListView(
-        padding: const EdgeInsets.fromLTRB(16, 6, 16, 28),
-        children: [
+      body: RefreshIndicator(
+        onRefresh: () => triggerAppPullRefresh(context),
+        child: ListView(
+          physics: const AlwaysScrollableScrollPhysics(),
+          padding: const EdgeInsets.fromLTRB(16, 6, 16, 28),
+          children: [
           // 每日自动更新横幅通知
           if (store.dailyUpdateBanner != null) ...[
             Card(
@@ -374,55 +477,77 @@ class _HomeScreenState extends State<HomeScreen> {
                 ),
                 const SizedBox(height: 4),
                 Text(
-                  '严格联动下方每日更新计划 · 绝不出现未学过的生词',
+                  '背完本批新词 → 选词快测 + 拼写听写通关后，次日自动解锁新一轮（含往期概率回顾）',
                   style: TextStyle(
-                    color: Colors.white.withAlpha(220),
+                    color: Colors.white.withAlpha(225),
                     fontSize: 11,
                   ),
+                ),
+                const SizedBox(height: 10),
+                // 三关进度条（背词 -> 选词快测 -> 拼写听写）
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: [
+                    _CampGatePill(
+                      label: canQuizToday ? '① 背词已完' : '① 待背完新词',
+                      done: canQuizToday,
+                    ),
+                    _CampGatePill(
+                      label: choiceDoneToday
+                          ? '② 选词已通关'
+                          : (canQuizToday ? '② 选词待测' : '② 选词未解锁'),
+                      done: choiceDoneToday,
+                    ),
+                    _CampGatePill(
+                      label: spellingDoneToday
+                          ? '③ 拼写已通关'
+                          : (canQuizToday ? '③ 拼写待测' : '③ 拼写未解锁'),
+                      done: spellingDoneToday,
+                    ),
+                  ],
                 ),
                 const SizedBox(height: 12),
                 Row(
                   children: [
                     Expanded(
                       child: _RedCampActionTile(
-                        icon: Icons.quiz_rounded,
+                        icon: choiceDoneToday
+                            ? Icons.check_circle_rounded
+                            : (canQuizToday
+                                ? Icons.quiz_rounded
+                                : Icons.lock_outline_rounded),
                         title: '选词快测',
-                        subtitle: '已学词四选一',
-                        onTap: () {
-                          Navigator.of(context).push(
-                            MaterialPageRoute<void>(
-                              builder: (_) => const ChoiceQuizScreen(
-                                title: '已学词选词快测',
-                              ),
-                            ),
-                          );
-                        },
+                        subtitle: choiceDoneToday
+                            ? '今日已通关 · 可再练'
+                            : (canQuizToday ? '含往期回顾抽考' : '背完本批词解锁'),
+                        onTap: () => _handleStartDailyQuiz(isSpelling: false),
                       ),
                     ),
                     const SizedBox(width: 8),
                     Expanded(
                       child: _RedCampActionTile(
-                        icon: Icons.keyboard_rounded,
+                        icon: spellingDoneToday
+                            ? Icons.check_circle_rounded
+                            : (canQuizToday
+                                ? Icons.keyboard_rounded
+                                : Icons.lock_outline_rounded),
                         title: '拼写听写',
-                        subtitle: '已学词分段拼写',
-                        onTap: () {
-                          Navigator.of(context).push(
-                            MaterialPageRoute<void>(
-                              builder: (_) => const SpellingQuizScreen(
-                                title: '已学词拼写听写',
-                              ),
-                            ),
-                          );
-                        },
+                        subtitle: spellingDoneToday
+                            ? '今日已通关 · 可再练'
+                            : (canQuizToday ? '分段拼写含回顾' : '背完本批词解锁'),
+                        onTap: () => _handleStartDailyQuiz(isSpelling: true),
                       ),
                     ),
                     const SizedBox(width: 8),
                     Expanded(
                       child: _RedCampActionTile(
-                        icon: Icons.bookmarks_rounded,
-                        title: '错题生词',
-                        subtitle: '当前 $notebookTotal 词',
-                        badgeCount: notebookTotal,
+                        icon: Icons.shield_outlined,
+                        title: '错题监控',
+                        subtitle: pendingSecondCheckTotal > 0
+                            ? '待二核 $pendingSecondCheckTotal 词'
+                            : '监控中 $activeMistakeTotal 词',
+                        badgeCount: activeMistakeTotal,
                         onTap: () {
                           Navigator.of(context).push(
                             MaterialPageRoute<void>(
@@ -434,6 +559,58 @@ class _HomeScreenState extends State<HomeScreen> {
                     ),
                   ],
                 ),
+                if (weeklyMistakeTotal > 0) ...[
+                  const SizedBox(height: 10),
+                  Material(
+                    color: Colors.white.withAlpha(32),
+                    borderRadius: BorderRadius.circular(12),
+                    child: InkWell(
+                      borderRadius: BorderRadius.circular(12),
+                      onTap: () {
+                        Navigator.of(context).push(
+                          MaterialPageRoute<void>(
+                            builder: (_) => const NotebookScreen(
+                              initialFilter: 'weekly',
+                            ),
+                          ),
+                        );
+                      },
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 8,
+                        ),
+                        child: Row(
+                          children: [
+                            const Icon(
+                              Icons.event_repeat_rounded,
+                              color: Colors.white,
+                              size: 16,
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                '本周错题周期回顾 · 近 7 天积累 $weeklyMistakeTotal 词待统一重测',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 11.5,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                            ),
+                            const Icon(
+                              Icons.chevron_right_rounded,
+                              color: Colors.white,
+                              size: 18,
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
               ],
             ),
           ),
@@ -667,6 +844,48 @@ class _HomeScreenState extends State<HomeScreen> {
             ),
           ),
         ],
+        ),
+      ),
+    );
+  }
+}
+
+/// 红底「🔥 巩固实战营」顶部的每日三关进度胶囊
+class _CampGatePill extends StatelessWidget {
+  final String label;
+  final bool done;
+
+  const _CampGatePill({required this.label, required this.done});
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
+      decoration: BoxDecoration(
+        color: done ? Colors.white : Colors.white.withAlpha(32),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(
+          color: done ? Colors.white : Colors.white.withAlpha(80),
+        ),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(
+            done ? Icons.check_circle_rounded : Icons.radio_button_unchecked,
+            size: 12,
+            color: done ? const Color(0xFFDF1F44) : Colors.white,
+          ),
+          const SizedBox(width: 4),
+          Text(
+            label,
+            style: TextStyle(
+              fontSize: 10.5,
+              fontWeight: FontWeight.w800,
+              color: done ? const Color(0xFFDF1F44) : Colors.white,
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -827,15 +1046,23 @@ class _DailyPlanCard extends StatelessWidget {
                           batchStatus == null
                               ? '已解锁 $total 词'
                               : (batchStatus.isCompleted
-                                  ? '今日已完成 (${batchStatus.doneCount}/${batchStatus.totalCount}) · 明日自动更新'
-                                  : '本批进度 ${batchStatus.doneCount}/${batchStatus.totalCount} · 词池 ${batchStatus.releasedTotal}/${batchStatus.poolTotal}'),
+                                  ? '今日三关已通关（背词+选词+拼写）· 明日自动更新'
+                                  : (batchStatus.needsQuizToUnlockNext
+                                      ? '翻卡已学完 · 尚差${!batchStatus.choiceQuizDone && !batchStatus.spellingQuizDone ? "选词+拼写" : (!batchStatus.choiceQuizDone ? "选词快测" : "拼写听写")}通关'
+                                      : '本批进度 ${batchStatus.doneCount}/${batchStatus.totalCount} · 词池 ${batchStatus.releasedTotal}/${batchStatus.poolTotal}')),
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
                             fontSize: 12,
                             color: batchStatus?.isCompleted == true
                                 ? AppTheme.successColor
-                                : cs.onSurfaceVariant,
+                                : (batchStatus?.needsQuizToUnlockNext == true
+                                    ? AppTheme.warningColor
+                                    : cs.onSurfaceVariant),
+                            fontWeight:
+                                batchStatus?.needsQuizToUnlockNext == true
+                                    ? FontWeight.w700
+                                    : FontWeight.normal,
                           ),
                         ),
                       ],
@@ -908,69 +1135,6 @@ class _DailyPlanCard extends StatelessWidget {
                   ),
                 ),
               ],
-              const SizedBox(height: 10),
-              Row(
-                children: [
-                  Expanded(
-                    child: FilledButton.icon(
-                      onPressed: () => quickExportTodayToGemini(
-                        context,
-                        deckId: deck.id,
-                      ),
-                      style: FilledButton.styleFrom(
-                        backgroundColor: accent,
-                        foregroundColor: Colors.white,
-                        visualDensity: VisualDensity.compact,
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 10,
-                          vertical: 8,
-                        ),
-                      ),
-                      icon: const Icon(Icons.rocket_launch_rounded, size: 15),
-                      label: const Text(
-                        '一键发给 Gemini 练',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 12,
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: OutlinedButton.icon(
-                      onPressed: () => quickImportFromGeminiText(
-                        context,
-                        defaultTargetDeckId: deck.id,
-                      ),
-                      style: OutlinedButton.styleFrom(
-                        foregroundColor: accent,
-                        side: BorderSide(color: accent.withAlpha(110)),
-                        visualDensity: VisualDensity.compact,
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 10,
-                          vertical: 8,
-                        ),
-                      ),
-                      icon: const Icon(
-                        Icons.content_paste_go_rounded,
-                        size: 15,
-                      ),
-                      label: const Text(
-                        '一键吸入新词',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 12,
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
-                    ),
-                  ),
-                ],
-              ),
             ],
           ),
         ),

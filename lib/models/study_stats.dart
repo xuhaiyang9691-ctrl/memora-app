@@ -93,6 +93,9 @@ class AppSettings {
   /// 主题模式
   final ThemeMode themeMode;
 
+  /// 最近一次完成「每周错题周期回顾」的日期键（YYYY-MM-DD）
+  final String? lastWeeklyMistakeReviewDateKey;
+
   const AppSettings({
     this.dailyGoal = 20,
     this.englishAccent = EnglishAccent.us,
@@ -100,6 +103,7 @@ class AppSettings {
     this.autoPlayAudio = true,
     this.showPhonicsBreakdown = true,
     this.themeMode = ThemeMode.system,
+    this.lastWeeklyMistakeReviewDateKey,
   });
 
   AppSettings copyWith({
@@ -109,6 +113,7 @@ class AppSettings {
     bool? autoPlayAudio,
     bool? showPhonicsBreakdown,
     ThemeMode? themeMode,
+    String? lastWeeklyMistakeReviewDateKey,
   }) {
     return AppSettings(
       dailyGoal: dailyGoal ?? this.dailyGoal,
@@ -117,6 +122,8 @@ class AppSettings {
       autoPlayAudio: autoPlayAudio ?? this.autoPlayAudio,
       showPhonicsBreakdown: showPhonicsBreakdown ?? this.showPhonicsBreakdown,
       themeMode: themeMode ?? this.themeMode,
+      lastWeeklyMistakeReviewDateKey: lastWeeklyMistakeReviewDateKey ??
+          this.lastWeeklyMistakeReviewDateKey,
     );
   }
 
@@ -128,6 +135,8 @@ class AppSettings {
       'autoPlayAudio': autoPlayAudio,
       'showPhonicsBreakdown': showPhonicsBreakdown,
       'themeMode': themeMode.name,
+      if (lastWeeklyMistakeReviewDateKey != null)
+        'lastWeeklyMistakeReviewDateKey': lastWeeklyMistakeReviewDateKey,
     };
   }
 
@@ -144,6 +153,8 @@ class AppSettings {
       autoPlayAudio: json['autoPlayAudio'] != false,
       showPhonicsBreakdown: json['showPhonicsBreakdown'] != false,
       themeMode: mode,
+      lastWeeklyMistakeReviewDateKey:
+          json['lastWeeklyMistakeReviewDateKey']?.toString(),
     );
   }
 }

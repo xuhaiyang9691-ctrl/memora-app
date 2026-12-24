@@ -241,23 +241,55 @@ void main() {
       expect(refreshed.note, contains('【AI助记】'));
     });
 
-    test('AI 配置云同步隐私保护：未勾选同步密钥时不上传 API Key', () {
-      const cfgPrivate = AiConfig(
-        apiKey: 'secret-key-123',
+    test('AI 配置三大预设（DeepSeek/Gemini/OpenAI）独立记忆密钥与模型，且云同步隐私保护生效', () {
+      expect(AiProviderPreset.values.length, 3);
+      expect(
+        AiProviderPreset.values.map((e) => e.label).toList(),
+        ['DeepSeek', 'Gemini', 'OpenAI'],
+      );
+
+      // 配置 Gemini Key 后一键切到 DeepSeek 再切到 OpenAI，再切回 Gemini，各自 Key 与模型独立保留
+      var cfg = const AiConfig(
+        provider: AiProviderPreset.gemini,
+        apiKey: 'AIza-gem-key',
         model: 'gemini-2.5-pro',
         syncApiKeyWithCloud: false,
         updatedAt: 1000,
       );
+      cfg = cfg.switchProvider(AiProviderPreset.deepseek).copyWith(
+            apiKey: 'sk-deepseek-key',
+          );
+      expect(cfg.protocol, AiProtocol.openaiCompatible);
+      expect(cfg.baseUrl, 'https://api.deepseek.com/v1');
+      expect(cfg.model, 'deepseek-chat');
+
+      cfg = cfg.selectModel('deepseek-reasoner');
+      expect(cfg.model, 'deepseek-reasoner');
+
+      cfg = cfg.switchProvider(AiProviderPreset.openai).copyWith(
+            apiKey: 'sk-openai-key',
+          );
+      expect(cfg.baseUrl, 'https://api.openai.com/v1');
+      expect(cfg.model, 'gpt-4o-mini');
+
+      // 切回 Gemini：自动恢复之前保存的 Gemini Key 和 gemini-2.5-pro
+      cfg = cfg.switchProvider(AiProviderPreset.gemini);
+      expect(cfg.apiKey, 'AIza-gem-key');
+      expect(cfg.model, 'gemini-2.5-pro');
+      expect(cfg.hasKeyForProvider(AiProviderPreset.deepseek), isTrue);
+      expect(cfg.hasKeyForProvider(AiProviderPreset.openai), isTrue);
+
       final snap = SyncSnapshot(
         exportedAt: 1000,
         decks: const [],
         cards: const [],
         stats: const {},
-        aiConfig: cfgPrivate,
+        aiConfig: cfg,
       );
       final json = snap.toJson();
       final decoded = SyncSnapshot.fromJson(json);
       expect(decoded.aiConfig?.apiKey, isEmpty);
+      expect(decoded.aiConfig?.savedApiKeys, isEmpty);
       expect(decoded.aiConfig?.model, 'gemini-2.5-pro');
     });
 

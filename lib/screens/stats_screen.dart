@@ -7,6 +7,7 @@ import '../models/vocab_card.dart';
 import '../state/app_scope.dart';
 import '../theme/app_theme.dart';
 import '../utils/date_utils.dart';
+import '../widgets/app_refresh_wrapper.dart';
 import '../widgets/daily_count_dialog.dart';
 import '../widgets/import_export_sheet.dart';
 import 'ai_settings_screen.dart';
@@ -28,9 +29,12 @@ class StatsScreen extends StatelessWidget {
       appBar: AppBar(
         title: const Text('学习统计与设置'),
       ),
-      body: ListView(
-        padding: const EdgeInsets.fromLTRB(16, 6, 16, 32),
-        children: [
+      body: RefreshIndicator(
+        onRefresh: () => triggerAppPullRefresh(context),
+        child: ListView(
+          physics: const AlwaysScrollableScrollPhysics(),
+          padding: const EdgeInsets.fromLTRB(16, 6, 16, 32),
+          children: [
           // 1. 核心数据四宫格
           GridView.count(
             crossAxisCount: 2,
@@ -492,7 +496,7 @@ class StatsScreen extends StatelessWidget {
                 ),
                 const SizedBox(width: 8),
                 Text(
-                  'Memora V5.0.0 · Gemini AI',
+                  'Memora V6.0.0 · DeepSeek / Gemini / OpenAI',
                   style: TextStyle(
                     fontSize: 12,
                     fontWeight: FontWeight.w600,
@@ -503,6 +507,7 @@ class StatsScreen extends StatelessWidget {
             ),
           ),
         ],
+        ),
       ),
     );
   }

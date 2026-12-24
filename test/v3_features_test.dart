@@ -17,10 +17,10 @@ void main() {
       final store = VocabStore();
       await store.initialize();
 
-      // 1. 验证 1000 条英语常见词组池加载完整，且每条均有读音、中文解释与例句
+      // 1. 验证 2000 条英语常见短语池加载完整，且每条均有读音、中文解释与例句
       final pool =
           await store.wordPool.loadPool(WordPoolService.englishPhrasesAsset);
-      expect(pool.length, 1000);
+      expect(pool.length, 2000);
       for (final entry in pool.take(60)) {
         expect(entry.word.trim().isNotEmpty, isTrue);
         expect(entry.phonetic.trim().isNotEmpty, isTrue);
@@ -31,7 +31,7 @@ void main() {
       // 2. 验证 deck_en_phrases 已绑定大词池并释放首批 20 条
       final phraseDeck = store.deckById('deck_en_phrases')!;
       expect(phraseDeck.dailyAutoUpdate, isTrue);
-      expect(phraseDeck.poolTotalCount, 1000);
+      expect(phraseDeck.poolTotalCount, 2000);
       expect(phraseDeck.poolReleasedCount, 20);
       expect(store.cardsInDeck('deck_en_phrases').length, 20);
 
@@ -41,11 +41,21 @@ void main() {
       expect(notUpdated, isEmpty);
       expect(store.cardsInDeck('deck_en_phrases').length, 20);
 
-      // 4. 今日完成词组词库本批 20 条练习后，次日自动解锁下一批 (+20 -> 40)
+      // 4. 今日完成词组词库本批 20 条练习 + 选词快测 + 拼写听写后，次日自动解锁下一批 (+20 -> 40)
       final today = DateTime.now();
       for (final cardId in phraseDeck.currentBatchCardIds) {
         await store.submitSm2Review(cardId, ReviewQuality.good, now: today);
       }
+      await store.markQuizSessionCompleted(
+        isSpelling: false,
+        deckId: 'deck_en_phrases',
+        now: today,
+      );
+      await store.markQuizSessionCompleted(
+        isSpelling: true,
+        deckId: 'deck_en_phrases',
+        now: today,
+      );
       final sameDay = await store.checkAndRunDailyAutoUpdates(now: today);
       expect(sameDay, isEmpty);
 

@@ -1,7 +1,7 @@
-/// AI 接口协议类型（主推 Gemini 官方直连，同时兼容 OpenAI 协议中转站/国产模型）
+/// AI 接口协议类型（Gemini 官方协议与 OpenAI 标准兼容协议）
 enum AiProtocol {
   gemini('gemini', 'Gemini 官方直连'),
-  openaiCompatible('openai', 'OpenAI 兼容接口 / 中转');
+  openaiCompatible('openai', 'OpenAI 兼容协议');
 
   final String code;
   final String label;
@@ -13,6 +13,108 @@ enum AiProtocol {
       (e) => e.code == code,
       orElse: () => AiProtocol.gemini,
     );
+  }
+}
+
+/// 三大内置 AI 一键切换预设（仅保留 DeepSeek / Gemini / OpenAI）
+enum AiProviderPreset {
+  deepseek(
+    code: 'deepseek',
+    label: 'DeepSeek',
+    badge: '国内免代理直连',
+    protocol: AiProtocol.openaiCompatible,
+    defaultBaseUrl: 'https://api.deepseek.com/v1',
+    defaultModel: 'deepseek-chat',
+    recommendedModels: ['deepseek-chat', 'deepseek-reasoner'],
+    keyHint: 'sk-...',
+    keyGuideUrl: 'https://platform.deepseek.com/api_keys',
+    keyGuideSteps:
+        '1. 无需代理，直接打开 platform.deepseek.com/api_keys 登录\n'
+        '2. 点击「创建 API Key」复制密钥（sk-...）\n'
+        '3. 粘贴到下方输入框并点「保存并测试连接」，手机外出不开代理也能随时用！',
+  ),
+  gemini(
+    code: 'gemini',
+    label: 'Gemini',
+    badge: '官方直连',
+    protocol: AiProtocol.gemini,
+    defaultBaseUrl: 'https://generativelanguage.googleapis.com',
+    defaultModel: 'gemini-2.5-flash',
+    recommendedModels: ['gemini-2.5-flash', 'gemini-2.5-pro', 'gemini-2.0-flash'],
+    keyHint: 'AIzaSy...',
+    keyGuideUrl: 'https://aistudio.google.com/apikey',
+    keyGuideSteps:
+        '1. 开启代理，用 Google 账号打开 aistudio.google.com/apikey\n'
+        '2. 点击「Create API Key」免费生成密钥（个人学习免费额度充裕）\n'
+        '3. 粘贴到下方输入框并点「保存并测试连接」即可解锁！',
+  ),
+  openai(
+    code: 'openai',
+    label: 'OpenAI',
+    badge: 'GPT 系列',
+    protocol: AiProtocol.openaiCompatible,
+    defaultBaseUrl: 'https://api.openai.com/v1',
+    defaultModel: 'gpt-4o-mini',
+    recommendedModels: ['gpt-4o-mini', 'gpt-4o', 'gpt-4.1-mini', 'gpt-4.1'],
+    keyHint: 'sk-...',
+    keyGuideUrl: 'https://platform.openai.com/api-keys',
+    keyGuideSteps:
+        '1. 打开 platform.openai.com/api-keys 创建 API Key（或填兼容中转站 Key）\n'
+        '2. 模型推荐选 gpt-4o-mini（速度快性价比高）或 gpt-4o\n'
+        '3. 如用中转站，只需把下方 API 地址改为中转域名/v1 即可。',
+  );
+
+  final String code;
+  final String label;
+  final String badge;
+  final AiProtocol protocol;
+  final String defaultBaseUrl;
+  final String defaultModel;
+  final List<String> recommendedModels;
+  final String keyHint;
+  final String keyGuideUrl;
+  final String keyGuideSteps;
+
+  const AiProviderPreset({
+    required this.code,
+    required this.label,
+    required this.badge,
+    required this.protocol,
+    required this.defaultBaseUrl,
+    required this.defaultModel,
+    required this.recommendedModels,
+    required this.keyHint,
+    required this.keyGuideUrl,
+    required this.keyGuideSteps,
+  });
+
+  static AiProviderPreset fromCode(String? code) {
+    return AiProviderPreset.values.firstWhere(
+      (e) => e.code == code,
+      orElse: () => AiProviderPreset.gemini,
+    );
+  }
+
+  /// 兼容旧版本配置：根据协议、接口地址或模型名自动推断归属预设
+  static AiProviderPreset infer({
+    required AiProtocol protocol,
+    required String baseUrl,
+    required String model,
+  }) {
+    final lowerUrl = baseUrl.toLowerCase();
+    final lowerModel = model.toLowerCase();
+    if (lowerUrl.contains('deepseek') || lowerModel.contains('deepseek')) {
+      return AiProviderPreset.deepseek;
+    }
+    if (protocol == AiProtocol.openaiCompatible ||
+        lowerUrl.contains('openai') ||
+        lowerModel.startsWith('gpt-') ||
+        lowerModel.startsWith('o1') ||
+        lowerModel.startsWith('o3') ||
+        lowerModel.startsWith('o4')) {
+      return AiProviderPreset.openai;
+    }
+    return AiProviderPreset.gemini;
   }
 }
 
@@ -37,7 +139,7 @@ enum GeminiBridgeMode {
   }
 }
 
-/// Gemini / AI 全局配置（本地持久化，可选随飞牛 WebDAV 云同步）
+/// AI 全局配置（支持 DeepSeek / Gemini / OpenAI 三大预设独立记忆 Key/模型/地址，一键秒切）
 class AiConfig {
   static const String defaultGeminiBaseUrl =
       'https://generativelanguage.googleapis.com';
@@ -49,10 +151,16 @@ class AiConfig {
     'gemini-2.0-flash',
   ];
 
+  final AiProviderPreset provider;
   final AiProtocol protocol;
   final String apiKey;
   final String model;
   final String baseUrl;
+
+  /// 各预设独立保存的 API Key、模型名称与 API 地址，切换预设时无损秒切不互相覆盖
+  final Map<String, String> savedApiKeys;
+  final Map<String, String> savedModels;
+  final Map<String, String> savedBaseUrls;
 
   /// 是否允许将 API Key 随飞牛 WebDAV / Gist 云同步到其他设备（默认关闭保护隐私）
   final bool syncApiKeyWithCloud;
@@ -66,10 +174,14 @@ class AiConfig {
   final int updatedAt;
 
   const AiConfig({
+    this.provider = AiProviderPreset.gemini,
     this.protocol = AiProtocol.gemini,
     this.apiKey = '',
     this.model = defaultGeminiModel,
     this.baseUrl = defaultGeminiBaseUrl,
+    this.savedApiKeys = const {},
+    this.savedModels = const {},
+    this.savedBaseUrls = const {},
     this.syncApiKeyWithCloud = false,
     this.defaultBridgeMode = GeminiBridgeMode.speaking,
     this.autoSpeakTutorReply = true,
@@ -78,29 +190,116 @@ class AiConfig {
 
   bool get isConfigured => apiKey.trim().isNotEmpty && model.trim().isNotEmpty;
 
+  /// 查询指定预设是否已保存过有效 API Key
+  bool hasKeyForProvider(AiProviderPreset target) {
+    if (target == provider && apiKey.trim().isNotEmpty) return true;
+    return (savedApiKeys[target.code] ?? '').trim().isNotEmpty;
+  }
+
+  /// 获取指定预设已记住的模型名（无记录时回退默认推荐模型）
+  String modelForProvider(AiProviderPreset target) {
+    if (target == provider && model.trim().isNotEmpty) return model.trim();
+    final saved = (savedModels[target.code] ?? '').trim();
+    return saved.isNotEmpty ? saved : target.defaultModel;
+  }
+
+  /// 获取指定预设已记住的接口地址（无记录时回退官方默认地址）
+  String baseUrlForProvider(AiProviderPreset target) {
+    if (target == provider && baseUrl.trim().isNotEmpty) return baseUrl.trim();
+    final saved = (savedBaseUrls[target.code] ?? '').trim();
+    return saved.isNotEmpty ? saved : target.defaultBaseUrl;
+  }
+
+  /// 获取指定预设已记住的 API Key
+  String apiKeyForProvider(AiProviderPreset target) {
+    if (target == provider) return apiKey.trim();
+    return (savedApiKeys[target.code] ?? '').trim();
+  }
+
   String get effectiveBaseUrl {
     final trimmed = baseUrl.trim().replaceAll(RegExp(r'/+$'), '');
     if (trimmed.isNotEmpty) return trimmed;
-    return protocol == AiProtocol.gemini
-        ? defaultGeminiBaseUrl
-        : 'https://api.openai.com/v1';
+    return provider.defaultBaseUrl;
+  }
+
+  /// 一键切换到指定 AI 预设（先归档当前预设参数，再无缝载入目标预设的 Key/模型/地址）
+  AiConfig switchProvider(
+    AiProviderPreset target, {
+    String? modelOverride,
+  }) {
+    final nextKeys = Map<String, String>.from(savedApiKeys);
+    final nextModels = Map<String, String>.from(savedModels);
+    final nextUrls = Map<String, String>.from(savedBaseUrls);
+
+    // 归档当前正在编辑/使用的预设
+    nextKeys[provider.code] = apiKey.trim();
+    if (model.trim().isNotEmpty) {
+      nextModels[provider.code] = model.trim();
+    }
+    if (baseUrl.trim().isNotEmpty) {
+      nextUrls[provider.code] = baseUrl.trim();
+    }
+
+    final targetKey = (nextKeys[target.code] ?? '').trim();
+    final targetModel = (modelOverride ?? nextModels[target.code] ?? '').trim();
+    final targetUrl = (nextUrls[target.code] ?? '').trim();
+
+    final resolvedModel =
+        targetModel.isNotEmpty ? targetModel : target.defaultModel;
+    final resolvedUrl =
+        targetUrl.isNotEmpty ? targetUrl : target.defaultBaseUrl;
+    nextModels[target.code] = resolvedModel;
+    nextUrls[target.code] = resolvedUrl;
+
+    return copyWith(
+      provider: target,
+      protocol: target.protocol,
+      apiKey: targetKey,
+      model: resolvedModel,
+      baseUrl: resolvedUrl,
+      savedApiKeys: nextKeys,
+      savedModels: nextModels,
+      savedBaseUrls: nextUrls,
+      updatedAt: DateTime.now().millisecondsSinceEpoch,
+    );
+  }
+
+  /// 在当前预设下快速切换模型名称
+  AiConfig selectModel(String newModel) {
+    final trimmed = newModel.trim();
+    if (trimmed.isEmpty) return this;
+    final nextModels = Map<String, String>.from(savedModels)
+      ..[provider.code] = trimmed;
+    return copyWith(
+      model: trimmed,
+      savedModels: nextModels,
+      updatedAt: DateTime.now().millisecondsSinceEpoch,
+    );
   }
 
   AiConfig copyWith({
+    AiProviderPreset? provider,
     AiProtocol? protocol,
     String? apiKey,
     String? model,
     String? baseUrl,
+    Map<String, String>? savedApiKeys,
+    Map<String, String>? savedModels,
+    Map<String, String>? savedBaseUrls,
     bool? syncApiKeyWithCloud,
     GeminiBridgeMode? defaultBridgeMode,
     bool? autoSpeakTutorReply,
     int? updatedAt,
   }) {
     return AiConfig(
+      provider: provider ?? this.provider,
       protocol: protocol ?? this.protocol,
       apiKey: apiKey ?? this.apiKey,
       model: model ?? this.model,
       baseUrl: baseUrl ?? this.baseUrl,
+      savedApiKeys: savedApiKeys ?? this.savedApiKeys,
+      savedModels: savedModels ?? this.savedModels,
+      savedBaseUrls: savedBaseUrls ?? this.savedBaseUrls,
       syncApiKeyWithCloud: syncApiKeyWithCloud ?? this.syncApiKeyWithCloud,
       defaultBridgeMode: defaultBridgeMode ?? this.defaultBridgeMode,
       autoSpeakTutorReply: autoSpeakTutorReply ?? this.autoSpeakTutorReply,
@@ -110,10 +309,14 @@ class AiConfig {
 
   Map<String, dynamic> toJson({bool includeApiKey = true}) {
     return {
+      'provider': provider.code,
       'protocol': protocol.code,
       'apiKey': includeApiKey ? apiKey : '',
       'model': model,
       'baseUrl': baseUrl,
+      'savedApiKeys': includeApiKey ? savedApiKeys : const <String, String>{},
+      'savedModels': savedModels,
+      'savedBaseUrls': savedBaseUrls,
       'syncApiKeyWithCloud': syncApiKeyWithCloud,
       'defaultBridgeMode': defaultBridgeMode.code,
       'autoSpeakTutorReply': autoSpeakTutorReply,
@@ -122,13 +325,47 @@ class AiConfig {
   }
 
   factory AiConfig.fromJson(Map<String, dynamic> json) {
+    final protocol = AiProtocol.fromCode(json['protocol'] as String?);
+    final rawBaseUrl = (json['baseUrl'] as String?) ?? defaultGeminiBaseUrl;
+    final rawModel = (json['model'] as String?)?.trim().isNotEmpty == true
+        ? (json['model'] as String).trim()
+        : defaultGeminiModel;
+    final provider = json['provider'] is String
+        ? AiProviderPreset.fromCode(json['provider'] as String)
+        : AiProviderPreset.infer(
+            protocol: protocol,
+            baseUrl: rawBaseUrl,
+            model: rawModel,
+          );
+
+    Map<String, String> readMap(dynamic raw) {
+      if (raw is! Map) return const {};
+      return raw.map((k, v) => MapEntry(k.toString(), (v ?? '').toString()));
+    }
+
+    final savedKeys = Map<String, String>.from(readMap(json['savedApiKeys']));
+    final savedModels = Map<String, String>.from(readMap(json['savedModels']));
+    final savedUrls = Map<String, String>.from(readMap(json['savedBaseUrls']));
+    final apiKey = (json['apiKey'] as String?) ?? '';
+    if (apiKey.trim().isNotEmpty) {
+      savedKeys.putIfAbsent(provider.code, () => apiKey.trim());
+    }
+    if (rawModel.isNotEmpty) {
+      savedModels.putIfAbsent(provider.code, () => rawModel);
+    }
+    if (rawBaseUrl.trim().isNotEmpty) {
+      savedUrls.putIfAbsent(provider.code, () => rawBaseUrl.trim());
+    }
+
     return AiConfig(
-      protocol: AiProtocol.fromCode(json['protocol'] as String?),
-      apiKey: (json['apiKey'] as String?) ?? '',
-      model: (json['model'] as String?)?.trim().isNotEmpty == true
-          ? (json['model'] as String).trim()
-          : defaultGeminiModel,
-      baseUrl: (json['baseUrl'] as String?) ?? defaultGeminiBaseUrl,
+      provider: provider,
+      protocol: protocol,
+      apiKey: apiKey,
+      model: rawModel,
+      baseUrl: rawBaseUrl,
+      savedApiKeys: savedKeys,
+      savedModels: savedModels,
+      savedBaseUrls: savedUrls,
       syncApiKeyWithCloud: (json['syncApiKeyWithCloud'] as bool?) ?? false,
       defaultBridgeMode:
           GeminiBridgeMode.fromCode(json['defaultBridgeMode'] as String?),

@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:math';
 
 import 'package:flutter/services.dart';
 
@@ -52,13 +53,14 @@ class WordPoolEntry {
   }
 }
 
-/// 离线海量词池按需加载服务（支持 6000 英语词池与 3000 日语词池，内存缓存避免重复解析）
+/// 离线海量词池按需加载服务（8000 英语常见单词乱序池 + 2000 英语常见短语乱序池 + 3000 日语词池）
 class WordPoolService {
   static const String english6000Asset = 'assets/vocab/en_core_6000.json';
   static const String englishPhrasesAsset = 'assets/vocab/en_phrases_pool.json';
   static const String japaneseCommonAsset = 'assets/vocab/ja_common.json';
 
   final Map<String, List<WordPoolEntry>> _cache = {};
+  final Random _random = Random();
 
   /// 加载指定离线词池全部条目（首次解析后常驻内存缓存）
   Future<List<WordPoolEntry>> loadPool(String assetPath) async {
@@ -77,21 +79,58 @@ class WordPoolService {
     return entries;
   }
 
-  /// 从词池的 [startIndex] 起提取最多 [count] 条新单词并转换为 VocabCard
+  /// 从词池提取最多 [count] 条不重复新单词/短语并转换为 VocabCard
+  /// [randomOrder] 为 true 时，从全部未释放的词池中随机打散抽取排布到每日！
   Future<({List<VocabCard> cards, int nextIndex, int totalCount})> sliceCards({
     required String assetPath,
     required String deckId,
     required int startIndex,
     required int count,
     Set<String> existingWordsLower = const {},
+    bool randomOrder = true,
   }) async {
     final pool = await loadPool(assetPath);
     final total = pool.length;
     final now = DateTime.now().millisecondsSinceEpoch;
-
     final result = <VocabCard>[];
-    int cursor = startIndex.clamp(0, total);
 
+    if (randomOrder) {
+      // 从所有尚未进入该词库的词条中真正随机打散抽样，每天排布均不重复且告别 A-Z 连排
+      final availableIndices = <int>[];
+      for (int i = 0; i < total; i++) {
+        final key = pool[i].word.trim().toLowerCase();
+        if (!existingWordsLower.contains(key)) {
+          availableIndices.add(i);
+        }
+      }
+      availableIndices.shuffle(_random);
+      final chosen = availableIndices.take(count).toList();
+      for (int i = 0; i < chosen.length; i++) {
+        final idx = chosen[i];
+        final entry = pool[idx];
+        result.add(
+          VocabCard(
+            id: 'pool_${deckId}_${idx}_${now}_$i',
+            deckId: deckId,
+            word: entry.word,
+            phonetic: entry.phonetic,
+            partOfSpeech: entry.partOfSpeech,
+            meaning: entry.meaning,
+            example: entry.example,
+            exampleTranslation: entry.exampleTranslation,
+            note: entry.note,
+            tags: entry.tags,
+            segments: entry.segments,
+            nextReviewAt: now,
+            createdAt: now + i,
+          ),
+        );
+      }
+      final nextCount = (existingWordsLower.length + result.length).clamp(0, total);
+      return (cards: result, nextIndex: nextCount, totalCount: total);
+    }
+
+    int cursor = startIndex.clamp(0, total);
     while (cursor < total && result.length < count) {
       final entry = pool[cursor];
       final key = entry.word.trim().toLowerCase();

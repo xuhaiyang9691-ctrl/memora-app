@@ -93,6 +93,18 @@ class VocabCard {
   /// 累计遗忘/答错次数
   final int lapseCount;
 
+  /// 错题监控：当前处于错题状态后的连续核对答对次数（必须 >= 2 才能进入白名单）
+  final int mistakeConsecutiveCorrect;
+
+  /// 错题监控：最近一次答错/遗忘的时间戳（毫秒，用于近 7 天每周错题周期回顾）
+  final int? lastMistakeAt;
+
+  /// 错题监控：最近一次错题复核答对的时间戳（毫秒）
+  final int? lastMistakeVerifyAt;
+
+  /// 错题监控：是否已通过 2 次独立核对获得白名单（若再次答错会立刻撤销白名单）
+  final bool mistakeCleared;
+
   /// 创建时间（毫秒时间戳）
   final int createdAt;
 
@@ -117,6 +129,10 @@ class VocabCard {
     this.lastReviewedAt,
     this.correctCount = 0,
     this.lapseCount = 0,
+    this.mistakeConsecutiveCorrect = 0,
+    this.lastMistakeAt,
+    this.lastMistakeVerifyAt,
+    this.mistakeCleared = false,
     required this.createdAt,
   });
 
@@ -140,8 +156,30 @@ class VocabCard {
     return lastReviewedAt == null || nextReviewAt <= currentMs;
   }
 
-  /// 是否属于生词/错题本（已收藏或存在遗忘/答错记录）
-  bool get isInNotebook => isStarred || lapseCount > 0;
+  /// 是否处于活跃错题监控中（曾出错且尚未通过 2 次独立核对获得白名单）
+  bool get isActiveMistake => lapseCount > 0 && !mistakeCleared;
+
+  /// 是否已做对 1 次、正等待后续二次核对（仍未获得白名单！）
+  bool get isPendingSecondCheck =>
+      isActiveMistake && mistakeConsecutiveCorrect == 1;
+
+  /// 是否已通过二次核对获得白名单
+  bool get isMistakeWhitelisted => lapseCount > 0 && mistakeCleared;
+
+  /// 是否属于近 7 天积累的本周错题（用于每周周期回顾：即便本周内已通过核对，周末/周期回顾仍会统一再做一次！）
+  bool isWeeklyMistake([DateTime? now]) {
+    if (lapseCount <= 0) return false;
+    final ref = now ?? DateTime.now();
+    final cutoffMs = ref.subtract(const Duration(days: 7)).millisecondsSinceEpoch;
+    if (lastMistakeAt != null) {
+      return lastMistakeAt! >= cutoffMs;
+    }
+    // 兼容旧数据：若没有 lastMistakeAt，则看最近复习是否在 7 天内或仍处于活跃错题中
+    return isActiveMistake || (lastReviewedAt != null && lastReviewedAt! >= cutoffMs);
+  }
+
+  /// 是否属于生词/错题本（已收藏或处于活跃错题监控中）
+  bool get isInNotebook => isStarred || isActiveMistake;
 
   VocabCard copyWith({
     String? id,
@@ -166,6 +204,12 @@ class VocabCard {
     bool clearLastReviewedAt = false,
     int? correctCount,
     int? lapseCount,
+    int? mistakeConsecutiveCorrect,
+    int? lastMistakeAt,
+    bool clearLastMistakeAt = false,
+    int? lastMistakeVerifyAt,
+    bool clearLastMistakeVerifyAt = false,
+    bool? mistakeCleared,
     int? createdAt,
   }) {
     return VocabCard(
@@ -193,6 +237,15 @@ class VocabCard {
           : (lastReviewedAt ?? this.lastReviewedAt),
       correctCount: correctCount ?? this.correctCount,
       lapseCount: lapseCount ?? this.lapseCount,
+      mistakeConsecutiveCorrect:
+          mistakeConsecutiveCorrect ?? this.mistakeConsecutiveCorrect,
+      lastMistakeAt: clearLastMistakeAt
+          ? null
+          : (lastMistakeAt ?? this.lastMistakeAt),
+      lastMistakeVerifyAt: clearLastMistakeVerifyAt
+          ? null
+          : (lastMistakeVerifyAt ?? this.lastMistakeVerifyAt),
+      mistakeCleared: mistakeCleared ?? this.mistakeCleared,
       createdAt: createdAt ?? this.createdAt,
     );
   }
@@ -220,6 +273,10 @@ class VocabCard {
       'lastReviewedAt': lastReviewedAt,
       'correctCount': correctCount,
       'lapseCount': lapseCount,
+      'mistakeConsecutiveCorrect': mistakeConsecutiveCorrect,
+      'lastMistakeAt': lastMistakeAt,
+      'lastMistakeVerifyAt': lastMistakeVerifyAt,
+      'mistakeCleared': mistakeCleared,
       'createdAt': createdAt,
     };
   }
@@ -255,6 +312,11 @@ class VocabCard {
       lastReviewedAt: (json['lastReviewedAt'] as num?)?.toInt(),
       correctCount: (json['correctCount'] as num?)?.toInt() ?? 0,
       lapseCount: (json['lapseCount'] as num?)?.toInt() ?? 0,
+      mistakeConsecutiveCorrect:
+          (json['mistakeConsecutiveCorrect'] as num?)?.toInt() ?? 0,
+      lastMistakeAt: (json['lastMistakeAt'] as num?)?.toInt(),
+      lastMistakeVerifyAt: (json['lastMistakeVerifyAt'] as num?)?.toInt(),
+      mistakeCleared: json['mistakeCleared'] == true,
       createdAt: (json['createdAt'] as num?)?.toInt() ?? nowMs,
     );
   }

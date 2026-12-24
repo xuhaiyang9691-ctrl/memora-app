@@ -26,6 +26,7 @@ class Sm2Service {
     DateTime? now,
   }) {
     final currentTime = now ?? DateTime.now();
+    final currentMs = currentTime.millisecondsSinceEpoch;
     final q = quality.score;
 
     double newEase = card.easeFactor;
@@ -33,14 +34,21 @@ class Sm2Service {
     int newIntervalDays = card.intervalDays;
     int newCorrectCount = card.correctCount;
     int newLapseCount = card.lapseCount;
+    int newMistakeConsecutiveCorrect = card.mistakeConsecutiveCorrect;
+    int? newLastMistakeAt = card.lastMistakeAt;
+    int? newLastMistakeVerifyAt = card.lastMistakeVerifyAt;
+    bool newMistakeCleared = card.mistakeCleared;
     DateTime nextReviewDate;
 
     if (quality == ReviewQuality.again) {
-      // 忘记：重置连续复习次数，10 分钟后再次出现在今日待复习队列中
+      // 忘记/答错：重置连续复习次数，立刻纳入（或重返）错题监控，撤销白名单，必须重新连续独立核对 2 次才能给白名单！
       newRepetitions = 0;
       newIntervalDays = 0;
       newEase = (card.easeFactor - 0.2).clamp(minEaseFactor, 4.0);
       newLapseCount += 1;
+      newMistakeConsecutiveCorrect = 0;
+      newLastMistakeAt = currentMs;
+      newMistakeCleared = false;
       nextReviewDate = currentTime.add(const Duration(minutes: 10));
     } else {
       // 标准 SM-2 EaseFactor 调整公式：
@@ -48,6 +56,17 @@ class Sm2Service {
       final delta = 0.1 - (5 - q) * (0.08 + (5 - q) * 0.02);
       newEase = (card.easeFactor + delta).clamp(minEaseFactor, 4.0);
       newCorrectCount += 1;
+
+      // 错题双重核对白名单监控：
+      // 处于错题监控中的单词，第 1 次做对仅推进到 1/2（不给白名单！），后续再次核对做对（>=2 次）才正式授予白名单
+      if (card.isActiveMistake &&
+          (quality == ReviewQuality.good || quality == ReviewQuality.easy)) {
+        newMistakeConsecutiveCorrect = card.mistakeConsecutiveCorrect + 1;
+        newLastMistakeVerifyAt = currentMs;
+        if (newMistakeConsecutiveCorrect >= 2) {
+          newMistakeCleared = true;
+        }
+      }
 
       if (card.repetitions == 0) {
         if (quality == ReviewQuality.hard) {
@@ -87,9 +106,13 @@ class Sm2Service {
       intervalDays: newIntervalDays,
       easeFactor: double.parse(newEase.toStringAsFixed(2)),
       nextReviewAt: nextReviewDate.millisecondsSinceEpoch,
-      lastReviewedAt: currentTime.millisecondsSinceEpoch,
+      lastReviewedAt: currentMs,
       correctCount: newCorrectCount,
       lapseCount: newLapseCount,
+      mistakeConsecutiveCorrect: newMistakeConsecutiveCorrect,
+      lastMistakeAt: newLastMistakeAt,
+      lastMistakeVerifyAt: newLastMistakeVerifyAt,
+      mistakeCleared: newMistakeCleared,
     );
   }
 

@@ -10,6 +10,7 @@ import '../services/translation_service.dart';
 import '../state/app_scope.dart';
 import '../theme/app_theme.dart';
 import '../widgets/ai_word_insight_sheet.dart';
+import '../widgets/app_refresh_wrapper.dart';
 import '../widgets/syllable_breakdown_view.dart';
 
 /// 全库中英日双向查词页面（接通 6000 英语 + 1000 词组 + 3000 日语 + 全部用户词库）
@@ -615,22 +616,48 @@ class _DictionaryScreenState extends State<DictionaryScreen> {
             ),
           ),
           Expanded(
-            child: _isSearching
-                ? const Center(child: CircularProgressIndicator())
-                : !hasQuery
-                    ? _buildIdleView(cs)
-                    : _results.isEmpty
-                        ? Center(
-                            child: SingleChildScrollView(
+            child: RefreshIndicator(
+              onRefresh: () => triggerAppPullRefresh(
+                context,
+                onAfterRefresh: () async {
+                  if (_searchService != null) {
+                    final total = await _searchService!.getTotalIndexCount(
+                      AppScope.read(context),
+                    );
+                    if (mounted) {
+                      setState(() => _totalIndexCount = total);
+                    }
+                  }
+                  if (_searchCtrl.text.trim().isNotEmpty) {
+                    await _runSearch(_searchCtrl.text);
+                  }
+                },
+              ),
+              child: _isSearching
+                  ? ListView(
+                      physics: const AlwaysScrollableScrollPhysics(),
+                      children: const [
+                        SizedBox(height: 160),
+                        Center(child: CircularProgressIndicator()),
+                      ],
+                    )
+                  : !hasQuery
+                      ? _buildIdleView(cs)
+                      : _results.isEmpty
+                          ? SingleChildScrollView(
+                              physics: const AlwaysScrollableScrollPhysics(),
                               padding: const EdgeInsets.all(24),
-                              child: Column(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  Icon(
-                                    Icons.search_off_rounded,
-                                    size: 52,
-                                    color: cs.onSurfaceVariant,
-                                  ),
+                              child: SizedBox(
+                                width: double.infinity,
+                                child: Column(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    const SizedBox(height: 40),
+                                    Icon(
+                                      Icons.search_off_rounded,
+                                      size: 52,
+                                      color: cs.onSurfaceVariant,
+                                    ),
                                   const SizedBox(height: 10),
                                   Text(
                                     '当前范围未找到与“${_searchCtrl.text.trim()}”匹配的词条',
@@ -774,9 +801,10 @@ class _DictionaryScreenState extends State<DictionaryScreen> {
                               ),
                             ),
                           )
-                        : ListView.builder(
-                            padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
-                            itemCount: _results.length,
+                          : ListView.builder(
+                              physics: const AlwaysScrollableScrollPhysics(),
+                              padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
+                              itemCount: _results.length,
                             itemBuilder: (_, idx) {
                               final entry = _results[idx];
                               return Card(
@@ -894,6 +922,7 @@ class _DictionaryScreenState extends State<DictionaryScreen> {
                               );
                             },
                           ),
+            ),
           ),
         ],
       ),
@@ -990,6 +1019,7 @@ class _DictionaryScreenState extends State<DictionaryScreen> {
 
   Widget _buildIdleView(ColorScheme cs) {
     return ListView(
+      physics: const AlwaysScrollableScrollPhysics(),
       padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
       children: [
         if (_history.isNotEmpty) ...[

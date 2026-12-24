@@ -15,12 +15,16 @@ import '../widgets/syllable_breakdown_view.dart';
 class FlashcardStudyScreen extends StatefulWidget {
   final String? deckId;
   final bool notebookOnly;
+  final bool activeMistakeOnly;
+  final bool weeklyMistakeOnly;
   final String title;
 
   const FlashcardStudyScreen({
     super.key,
     this.deckId,
     this.notebookOnly = false,
+    this.activeMistakeOnly = false,
+    this.weeklyMistakeOnly = false,
     required this.title,
   });
 
@@ -40,6 +44,8 @@ class _FlashcardStudyScreenState extends State<FlashcardStudyScreen>
   int _againCount = 0;
   final List<VocabCard> _sessionCards = [];
   final List<VocabCard> _sessionWeakCards = [];
+  final List<({VocabCard previousCard, ReviewQuality quality, bool wasNew})>
+      _undoStack = [];
 
   bool _isFront = true;
   bool _showHint = false;
@@ -87,8 +93,12 @@ class _FlashcardStudyScreenState extends State<FlashcardStudyScreen>
     final queue = store.buildStudyQueue(
       deckId: widget.deckId,
       notebookOnly: widget.notebookOnly,
+      activeMistakeOnly: widget.activeMistakeOnly,
+      weeklyMistakeOnly: widget.weeklyMistakeOnly,
       includeNonDueFallback: true,
-      limit: sessionLimit,
+      limit: widget.weeklyMistakeOnly || widget.activeMistakeOnly
+          ? 200
+          : sessionLimit,
     );
     setState(() {
       _queue = List<VocabCard>.from(queue);
@@ -100,6 +110,7 @@ class _FlashcardStudyScreenState extends State<FlashcardStudyScreen>
         ..clear()
         ..addAll(queue);
       _sessionWeakCards.clear();
+      _undoStack.clear();
       _isFront = true;
       _showHint = false;
     });
@@ -129,12 +140,21 @@ class _FlashcardStudyScreenState extends State<FlashcardStudyScreen>
     if (_queue.isEmpty) return;
     final store = AppScope.read(context);
     await store.ipaAudio.stop();
-    final current = _queue.first;
+    final current = store.cards.firstWhere(
+      (c) => c.id == _queue.first.id,
+      orElse: () => _queue.first,
+    );
+    final wasNew = current.lastReviewedAt == null;
 
     final updated = await store.submitSm2Review(current.id, quality);
     if (!mounted) return;
 
     setState(() {
+      _undoStack.add((
+        previousCard: current,
+        quality: quality,
+        wasNew: wasNew,
+      ));
       _queue.removeAt(0);
       final latestCard = updated ?? current;
       if (quality == ReviewQuality.again || quality == ReviewQuality.hard) {
@@ -163,6 +183,48 @@ class _FlashcardStudyScreenState extends State<FlashcardStudyScreen>
         }
       });
     }
+  }
+
+  /// 一键撤回刚刚手滑误触的上一张卡片，原样恢复为未学/评分前状态并退回队列首位
+  Future<void> _undoLastRating() async {
+    if (_undoStack.isEmpty) return;
+    final store = AppScope.read(context);
+    await store.stopSpeaking();
+    final entry = _undoStack.removeLast();
+
+    await store.undoSm2Review(
+      previousCard: entry.previousCard,
+      wasNew: entry.wasNew,
+      wasCorrect: entry.quality != ReviewQuality.again,
+    );
+    if (!mounted) return;
+
+    setState(() {
+      if (entry.quality == ReviewQuality.again) {
+        _againCount = max(0, _againCount - 1);
+        final reQueuedIdx =
+            _queue.indexWhere((c) => c.id == entry.previousCard.id);
+        if (reQueuedIdx != -1) {
+          _queue.removeAt(reQueuedIdx);
+        }
+      } else {
+        _completedCount = max(0, _completedCount - 1);
+        _rememberedCount = max(0, _rememberedCount - 1);
+      }
+      _queue.insert(0, entry.previousCard);
+      _isFront = true;
+      _showHint = false;
+    });
+    _flipController.reset();
+
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          content: Text('已撤回“${entry.previousCard.word}”，恢复为之前状态'),
+          duration: const Duration(seconds: 2),
+        ),
+      );
   }
 
   String _maskedExample(VocabCard card) {
@@ -211,7 +273,17 @@ class _FlashcardStudyScreenState extends State<FlashcardStudyScreen>
       final totalOps = _rememberedCount + _againCount;
       final accuracy = totalOps == 0 ? 100 : (_rememberedCount * 100 / totalOps).round();
       return Scaffold(
-        appBar: AppBar(title: Text(widget.title)),
+        appBar: AppBar(
+          title: Text(widget.title),
+          actions: [
+            if (_undoStack.isNotEmpty)
+              TextButton.icon(
+                onPressed: _undoLastRating,
+                icon: const Icon(Icons.undo_rounded, size: 18),
+                label: const Text('撤回上一词'),
+              ),
+          ],
+        ),
         body: Center(
           child: Padding(
             padding: const EdgeInsets.all(24),
@@ -299,6 +371,12 @@ class _FlashcardStudyScreenState extends State<FlashcardStudyScreen>
       appBar: AppBar(
         title: Text(widget.title),
         actions: [
+          if (_undoStack.isNotEmpty)
+            TextButton.icon(
+              onPressed: _undoLastRating,
+              icon: const Icon(Icons.undo_rounded, size: 18),
+              label: const Text('撤回'),
+            ),
           IconButton(
             tooltip: current.isStarred ? '取消星标' : '收藏到生词本',
             icon: Icon(

@@ -284,8 +284,8 @@ class DictionarySearchService {
         _wordPool.loadPool(WordPoolService.englishPhrasesAsset),
         _wordPool.loadPool(WordPoolService.japaneseCommonAsset),
       ]);
-      addPool(results[1], DeckLanguage.english, '常见英语词组 (1000词池)');
-      addPool(results[0], DeckLanguage.english, '英语高频核心 (6000词池)');
+      addPool(results[1], DeckLanguage.english, '英语常见短语 (2000词池)');
+      addPool(results[0], DeckLanguage.english, '英语常见单词 (8000词池)');
       addPool(results[2], DeckLanguage.japanese, '日语常用核心 (3000词池)');
     } catch (_) {
       // 忽略异常，继续合并内置种子词条

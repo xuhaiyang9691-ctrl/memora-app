@@ -9,23 +9,31 @@ class PhonicsSegment {
   /// 重音等级：0 = 非重读，1 = 主重音（ˈ），2 = 次重音（ˌ）
   final int stressLevel;
 
+  /// 在短语中该音节是否开启了一个新单词（用于在界面上展示词间空隙及听写空格对齐）
+  final bool startsNewWord;
+
   const PhonicsSegment({
     required this.letters,
     this.ipa = '',
     this.stressLevel = 0,
+    this.startsNewWord = false,
   });
 
   bool get isPrimaryStress => stressLevel == 1;
   bool get isSecondaryStress => stressLevel == 2;
 
-  /// 序列化为紧凑三元数组 [letters, ipa, stressLevel]（节省存储与云同步体积）
-  List<dynamic> toCompactList() => [letters, ipa, stressLevel];
+  /// 序列化为紧凑数组：[letters, ipa, stressLevel]（短语新词首音节追加第 4 项 1）
+  List<dynamic> toCompactList() => startsNewWord
+      ? [letters, ipa, stressLevel, 1]
+      : [letters, ipa, stressLevel];
 
   factory PhonicsSegment.fromCompactList(List<dynamic> list) {
     return PhonicsSegment(
       letters: list.isNotEmpty ? list[0].toString() : '',
       ipa: list.length > 1 ? list[1].toString() : '',
       stressLevel: list.length > 2 ? (list[2] as num?)?.toInt() ?? 0 : 0,
+      startsNewWord: list.length > 3 &&
+          (list[3] == true || (list[3] is num && (list[3] as num) != 0)),
     );
   }
 }

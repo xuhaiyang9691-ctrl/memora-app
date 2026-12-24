@@ -41,6 +41,9 @@ class PhonicsSplitter {
     required bool isEnglish,
   }) {
     if (card.segments.isNotEmpty) {
+      if (isEnglish && card.word.trim().contains(' ')) {
+        return _refinePhraseSegmentsIfNeeded(card.word, card.phonetic, card.segments);
+      }
       return card.segments;
     }
     if (isEnglish) {
@@ -50,12 +53,52 @@ class PhonicsSplitter {
     return _splitNonEnglishFallback(card);
   }
 
+  /// 兼容老版本按整词存储的短语 segments：自动细化为与单词一致的「逐词逐音节」拆分
+  static List<PhonicsSegment> _refinePhraseSegmentsIfNeeded(
+    String rawWord,
+    String rawIpa,
+    List<PhonicsSegment> stored,
+  ) {
+    final hasWordMarkers = stored.any((s) => s.startsNewWord);
+    final hasUnsplitMultiSyllable = stored.any(
+      (s) =>
+          s.letters.contains(' ') ||
+          splitIpaIntoSyllables(s.ipa).length > 1,
+    );
+    if (hasWordMarkers && !hasUnsplitMultiSyllable) {
+      return stored;
+    }
+
+    // 如果老数据每个 segment 就是一个完整单词（不含新词标记），保留每词原有音标并逐词做音节拆分
+    if (!hasWordMarkers && stored.length > 1 && stored.every((s) => !s.letters.contains(' '))) {
+      final refined = <PhonicsSegment>[];
+      for (int i = 0; i < stored.length; i++) {
+        final wSegs = _splitSingleEnglishWord(stored[i].letters, stored[i].ipa);
+        for (int j = 0; j < wSegs.length; j++) {
+          final s = wSegs[j];
+          refined.add(
+            PhonicsSegment(
+              letters: s.letters,
+              ipa: s.ipa,
+              stressLevel: s.stressLevel,
+              startsNewWord: i > 0 && j == 0,
+            ),
+          );
+        }
+      }
+      return refined;
+    }
+
+    return splitEnglishWord(rawWord, rawIpa);
+  }
+
   /// 对任意英语单词或短语进行音节切分与 IPA 逐段对齐
+  /// 短语中的每个单词都严格按照单词标准进行音节与音标拆分，并通过 startsNewWord 标记词间边界
   static List<PhonicsSegment> splitEnglishWord(String word, String rawIpa) {
     final trimmedWord = word.trim();
     if (trimmedWord.isEmpty) return const [];
 
-    // 英语词组（含多个空格分隔的词）：按词拆块并对齐对应空格分隔的 IPA 块
+    // 英语短语（含多个空格分隔的词）：先按词对齐 IPA，再对其中每个词按单词标准拆分音节
     if (trimmedWord.contains(' ')) {
       final words = trimmedWord.split(RegExp(r'\s+'));
       final cleanIpa = rawIpa
@@ -73,15 +116,37 @@ class PhonicsSplitter {
       for (int i = 0; i < words.length; i++) {
         final w = words[i];
         final ip = i < ipaWords.length ? ipaWords[i] : '';
-        final stress = ip.contains('ˈ') ? 1 : (ip.contains('ˌ') ? 2 : 0);
-        segments.add(PhonicsSegment(letters: w, ipa: ip, stressLevel: stress));
+        final wordSegs = _splitSingleEnglishWord(w, ip);
+        for (int j = 0; j < wordSegs.length; j++) {
+          final s = wordSegs[j];
+          segments.add(
+            PhonicsSegment(
+              letters: s.letters,
+              ipa: s.ipa,
+              stressLevel: s.stressLevel,
+              startsNewWord: i > 0 && j == 0,
+            ),
+          );
+        }
       }
       return segments;
     }
 
+    return _splitSingleEnglishWord(trimmedWord, rawIpa);
+  }
+
+  /// 对单个英语词按音标元音核与自然拼读规则进行音节切分
+  static List<PhonicsSegment> _splitSingleEnglishWord(
+    String trimmedWord,
+    String rawIpa,
+  ) {
+    if (trimmedWord.isEmpty) return const [];
+
     final ipaSyllables = splitIpaIntoSyllables(rawIpa);
     if (ipaSyllables.isEmpty) {
-      final target = (trimmedWord.length / 3).round().clamp(1, 4);
+      final target = trimmedWord.length <= 4
+          ? 1
+          : (trimmedWord.length / 3).round().clamp(1, 4);
       final letters = splitLetters(trimmedWord, target);
       return letters.map((l) => PhonicsSegment(letters: l)).toList();
     }
@@ -109,6 +174,18 @@ class PhonicsSplitter {
       );
     }
     return result;
+  }
+
+  /// 将音节列表还原为原始单词或短语文本（短语自动在 startsNewWord 处补回空格）
+  static String reconstructText(List<PhonicsSegment> segments) {
+    final buf = StringBuffer();
+    for (int i = 0; i < segments.length; i++) {
+      if (i > 0 && segments[i].startsNewWord) {
+        buf.write(' ');
+      }
+      buf.write(segments[i].letters);
+    }
+    return buf.toString();
   }
 
   /// 将 IPA 音标按元音核和重音切分为音节列表

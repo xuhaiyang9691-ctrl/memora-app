@@ -6,16 +6,20 @@ import '../models/vocab_card.dart';
 import '../state/app_scope.dart';
 import '../theme/app_theme.dart';
 
-/// 四选一快测页面（支持“看词选义”与“听音选义”双模式）
+/// 四选一快测页面（支持“看词选义”与“听音选义”双模式、往期滚动回顾、每日通关打卡与错题双核提示）
 class ChoiceQuizScreen extends StatefulWidget {
   final String? deckId;
   final bool notebookOnly;
+  final bool activeMistakeOnly;
+  final bool weeklyMistakeOnly;
   final String title;
 
   const ChoiceQuizScreen({
     super.key,
     this.deckId,
     this.notebookOnly = false,
+    this.activeMistakeOnly = false,
+    this.weeklyMistakeOnly = false,
     required this.title,
   });
 
@@ -31,6 +35,8 @@ class _ChoiceQuizScreenState extends State<ChoiceQuizScreen> {
   int _index = 0;
   int _correctCount = 0;
   String? _selectedId;
+  String? _mistakeFeedback;
+  String? _completionGateNotice;
   bool _audioOnlyMode = false;
   bool _initialized = false;
 
@@ -46,10 +52,12 @@ class _ChoiceQuizScreenState extends State<ChoiceQuizScreen> {
   void _startQuiz() {
     final store = AppScope.read(context);
     final limit = store.settings.dailyGoal.clamp(5, 50);
-    // V5.0 严格与每日计划联动：只从「已学过」的单词中抽题，绝不考未学过的生词
+    // 严格与每日计划联动：只从「已学过」的词中抽题，且第 2 天起自动概率混入往期回顾词
     final items = store.buildQuizCards(
       deckId: widget.deckId,
       notebookOnly: widget.notebookOnly,
+      activeMistakeOnly: widget.activeMistakeOnly,
+      weeklyMistakeOnly: widget.weeklyMistakeOnly,
       learnedOnly: true,
       limit: limit,
     );
@@ -58,6 +66,8 @@ class _ChoiceQuizScreenState extends State<ChoiceQuizScreen> {
       _index = 0;
       _correctCount = 0;
       _selectedId = null;
+      _mistakeFeedback = null;
+      _completionGateNotice = null;
     });
     if (_questions.isNotEmpty) {
       _prepareOptions();
@@ -72,6 +82,7 @@ class _ChoiceQuizScreenState extends State<ChoiceQuizScreen> {
     setState(() {
       _options = list;
       _selectedId = null;
+      _mistakeFeedback = null;
     });
     if (_audioOnlyMode || store.settings.autoPlayAudio) {
       Future.delayed(const Duration(milliseconds: 220), () {
@@ -85,6 +96,7 @@ class _ChoiceQuizScreenState extends State<ChoiceQuizScreen> {
   Future<void> _selectOption(VocabCard chosen) async {
     if (_selectedId != null) return;
     final current = _questions[_index];
+    final wasActiveMistake = current.isActiveMistake;
     final isCorrect = chosen.id == current.id;
 
     setState(() {
@@ -92,12 +104,37 @@ class _ChoiceQuizScreenState extends State<ChoiceQuizScreen> {
       if (isCorrect) _correctCount += 1;
     });
 
-    await AppScope.read(context).recordQuizOutcome(current.id, isCorrect);
+    final updated =
+        await AppScope.read(context).recordQuizOutcome(current.id, isCorrect);
+    if (!mounted || updated == null) return;
+
+    String? feedback;
+    if (!isCorrect) {
+      feedback = '⚠️ 已纳入错题监控 (0/2)：需后续再连续核对答对 2 次才能进入白名单';
+    } else if (wasActiveMistake) {
+      if (updated.isMistakeWhitelisted) {
+        feedback = '✅ 错题二次核对通过 (2/2)！已正式授予白名单';
+      } else {
+        feedback = '📌 错题初核通过 (1/2)：暂不给白名单，后续再核对答对 1 次即可加入白名单';
+      }
+    }
+    if (feedback != null) {
+      setState(() => _mistakeFeedback = feedback);
+    }
   }
 
-  void _nextQuestion() {
+  Future<void> _nextQuestion() async {
     if (_index + 1 >= _questions.length) {
-      setState(() => _index = _questions.length);
+      final notice = await AppScope.read(context).markQuizSessionCompleted(
+        isSpelling: false,
+        deckId: widget.deckId,
+        isWeeklyMistakeReview: widget.weeklyMistakeOnly,
+      );
+      if (!mounted) return;
+      setState(() {
+        _index = _questions.length;
+        _completionGateNotice = notice;
+      });
       return;
     }
     setState(() => _index += 1);
@@ -186,9 +223,32 @@ class _ChoiceQuizScreenState extends State<ChoiceQuizScreen> {
                       '答对 $_correctCount / ${_questions.length} 题（正确率 $accuracy%）',
                       style: TextStyle(color: cs.onSurfaceVariant),
                     ),
-                    const SizedBox(height: 6),
+                    if (_completionGateNotice != null) ...[
+                      const SizedBox(height: 12),
+                      Container(
+                        width: double.infinity,
+                        padding: const EdgeInsets.all(12),
+                        decoration: BoxDecoration(
+                          color: AppTheme.successColor.withAlpha(26),
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(
+                            color: AppTheme.successColor.withAlpha(110),
+                          ),
+                        ),
+                        child: Text(
+                          _completionGateNotice!,
+                          textAlign: TextAlign.center,
+                          style: const TextStyle(
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w700,
+                            color: AppTheme.successColor,
+                          ),
+                        ),
+                      ),
+                    ],
+                    const SizedBox(height: 8),
                     Text(
-                      '答错的单词已自动收入生词本，便于后续集中巩固。',
+                      '答错词已进入错题双重核对监控（需后续再连续答对 2 次才可获得白名单）。',
                       textAlign: TextAlign.center,
                       style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant),
                     ),
@@ -268,15 +328,46 @@ class _ChoiceQuizScreenState extends State<ChoiceQuizScreen> {
             ),
             const SizedBox(height: 18),
 
-            // 题干卡片
+            // 题干卡片（带「往期回顾 / 本批新学 / 错题待二次复核」来源徽章）
             Card(
               child: Padding(
                 padding: const EdgeInsets.symmetric(
                   horizontal: 20,
-                  vertical: 28,
+                  vertical: 24,
                 ),
                 child: Column(
                   children: [
+                    Builder(
+                      builder: (_) {
+                        final tag = store.quizOriginTag(current);
+                        final isReview = tag == '往期回顾';
+                        final isMistake = tag.contains('错题');
+                        final pillColor = isMistake
+                            ? AppTheme.dangerColor
+                            : (isReview
+                                ? AppTheme.warningColor
+                                : cs.primary);
+                        return Container(
+                          margin: const EdgeInsets.only(bottom: 12),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 3,
+                          ),
+                          decoration: BoxDecoration(
+                            color: pillColor.withAlpha(24),
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                          child: Text(
+                            widget.weeklyMistakeOnly ? '本周错题周期回顾' : tag,
+                            style: TextStyle(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w700,
+                              color: pillColor,
+                            ),
+                          ),
+                        );
+                      },
+                    ),
                     if (!_audioOnlyMode || answered) ...[
                       Text(
                         current.word,
@@ -388,8 +479,36 @@ class _ChoiceQuizScreenState extends State<ChoiceQuizScreen> {
               );
             }),
 
-            // 答题后例句解析与下一题按钮
+            // 答题后错题监控反馈 + 例句解析与下一题按钮
             if (answered) ...[
+              if (_mistakeFeedback != null)
+                Container(
+                  margin: const EdgeInsets.only(bottom: 10),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 10,
+                  ),
+                  decoration: BoxDecoration(
+                    color: _mistakeFeedback!.startsWith('✅')
+                        ? AppTheme.successColor.withAlpha(24)
+                        : (_mistakeFeedback!.startsWith('⚠️')
+                            ? AppTheme.dangerColor.withAlpha(24)
+                            : AppTheme.warningColor.withAlpha(26)),
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: Text(
+                    _mistakeFeedback!,
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w700,
+                      color: _mistakeFeedback!.startsWith('✅')
+                          ? AppTheme.successColor
+                          : (_mistakeFeedback!.startsWith('⚠️')
+                              ? AppTheme.dangerColor
+                              : AppTheme.warningColor),
+                    ),
+                  ),
+                ),
               if (current.example.isNotEmpty)
                 Card(
                   color: cs.surfaceContainerHighest.withAlpha(100),

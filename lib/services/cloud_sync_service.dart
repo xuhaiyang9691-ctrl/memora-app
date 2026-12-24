@@ -155,6 +155,12 @@ class CloudSyncService {
             currentBatchCardIds: poolLeader.currentBatchCardIds,
             lastBatchCompletedDateKey: poolLeader.lastBatchCompletedDateKey ??
                 newer.lastBatchCompletedDateKey,
+            lastChoiceQuizCompletedBatchDateKey:
+                poolLeader.lastChoiceQuizCompletedBatchDateKey ??
+                    newer.lastChoiceQuizCompletedBatchDateKey,
+            lastSpellingQuizCompletedBatchDateKey:
+                poolLeader.lastSpellingQuizCompletedBatchDateKey ??
+                    newer.lastSpellingQuizCompletedBatchDateKey,
           );
         }
       }
@@ -255,6 +261,14 @@ class CloudSyncService {
       isStarred: primary.isStarred || secondary.isStarred,
       correctCount: max(primary.correctCount, secondary.correctCount),
       lapseCount: max(primary.lapseCount, secondary.lapseCount),
+      lastMistakeAt: (primary.lastMistakeAt != null &&
+              secondary.lastMistakeAt != null)
+          ? max(primary.lastMistakeAt!, secondary.lastMistakeAt!)
+          : (primary.lastMistakeAt ?? secondary.lastMistakeAt),
+      lastMistakeVerifyAt: (primary.lastMistakeVerifyAt != null &&
+              secondary.lastMistakeVerifyAt != null)
+          ? max(primary.lastMistakeVerifyAt!, secondary.lastMistakeVerifyAt!)
+          : (primary.lastMistakeVerifyAt ?? secondary.lastMistakeVerifyAt),
     );
   }
 

@@ -67,8 +67,14 @@ class VocabDeck {
   /// 当前最新批次包含的卡片 ID 列表（用于判定用户是否完成当日批次练习）
   final List<String> currentBatchCardIds;
 
-  /// 当前批次完成全部练习的日期键（YYYY-MM-DD；为 null 表示当前批次尚未学完）
+  /// 当前批次完成全部三关（翻卡 + 选词快测 + 拼写听写）的日期键（YYYY-MM-DD；为 null 表示尚未通关）
   final String? lastBatchCompletedDateKey;
+
+  /// 已完成「选词快测」对应的批次日期键（需与 currentBatchDateKey 一致才算本批已通过选词快测）
+  final String? lastChoiceQuizCompletedBatchDateKey;
+
+  /// 已完成「拼写听写」对应的批次日期键（需与 currentBatchDateKey 一致才算本批已通过拼写听写）
+  final String? lastSpellingQuizCompletedBatchDateKey;
 
   const VocabDeck({
     required this.id,
@@ -89,6 +95,8 @@ class VocabDeck {
     this.currentBatchDateKey,
     this.currentBatchCardIds = const [],
     this.lastBatchCompletedDateKey,
+    this.lastChoiceQuizCompletedBatchDateKey,
+    this.lastSpellingQuizCompletedBatchDateKey,
   }) : updatedAt = updatedAt ?? createdAt;
 
   /// 是否绑定了海量离线词池
@@ -97,6 +105,16 @@ class VocabDeck {
 
   /// 离线词池是否还有未解锁的词条
   bool get hasMorePoolWords => hasWordPool && poolReleasedCount < poolTotalCount;
+
+  /// 当前批次是否已完成「选词快测」通关
+  bool get isChoiceQuizDoneForCurrentBatch =>
+      currentBatchDateKey != null &&
+      lastChoiceQuizCompletedBatchDateKey == currentBatchDateKey;
+
+  /// 当前批次是否已完成「拼写听写」通关
+  bool get isSpellingQuizDoneForCurrentBatch =>
+      currentBatchDateKey != null &&
+      lastSpellingQuizCompletedBatchDateKey == currentBatchDateKey;
 
   VocabDeck copyWith({
     String? id,
@@ -118,6 +136,10 @@ class VocabDeck {
     List<String>? currentBatchCardIds,
     String? lastBatchCompletedDateKey,
     bool clearLastBatchCompletedDateKey = false,
+    String? lastChoiceQuizCompletedBatchDateKey,
+    bool clearLastChoiceQuizCompletedBatchDateKey = false,
+    String? lastSpellingQuizCompletedBatchDateKey,
+    bool clearLastSpellingQuizCompletedBatchDateKey = false,
   }) {
     return VocabDeck(
       id: id ?? this.id,
@@ -140,6 +162,16 @@ class VocabDeck {
       lastBatchCompletedDateKey: clearLastBatchCompletedDateKey
           ? null
           : (lastBatchCompletedDateKey ?? this.lastBatchCompletedDateKey),
+      lastChoiceQuizCompletedBatchDateKey:
+          clearLastChoiceQuizCompletedBatchDateKey
+              ? null
+              : (lastChoiceQuizCompletedBatchDateKey ??
+                  this.lastChoiceQuizCompletedBatchDateKey),
+      lastSpellingQuizCompletedBatchDateKey:
+          clearLastSpellingQuizCompletedBatchDateKey
+              ? null
+              : (lastSpellingQuizCompletedBatchDateKey ??
+                  this.lastSpellingQuizCompletedBatchDateKey),
     );
   }
 
@@ -163,6 +195,10 @@ class VocabDeck {
       'currentBatchDateKey': currentBatchDateKey,
       'currentBatchCardIds': currentBatchCardIds,
       'lastBatchCompletedDateKey': lastBatchCompletedDateKey,
+      'lastChoiceQuizCompletedBatchDateKey':
+          lastChoiceQuizCompletedBatchDateKey,
+      'lastSpellingQuizCompletedBatchDateKey':
+          lastSpellingQuizCompletedBatchDateKey,
     };
   }
 
@@ -192,6 +228,10 @@ class VocabDeck {
               .toList() ??
           const [],
       lastBatchCompletedDateKey: json['lastBatchCompletedDateKey']?.toString(),
+      lastChoiceQuizCompletedBatchDateKey:
+          json['lastChoiceQuizCompletedBatchDateKey']?.toString(),
+      lastSpellingQuizCompletedBatchDateKey:
+          json['lastSpellingQuizCompletedBatchDateKey']?.toString(),
     );
   }
 }

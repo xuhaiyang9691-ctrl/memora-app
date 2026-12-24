@@ -1,3 +1,4 @@
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 
 import 'screens/ai_tutor_screen.dart';
@@ -72,6 +73,7 @@ class _VocabDeckAppState extends State<VocabDeckApp>
           return MaterialApp(
             title: 'Memora',
             debugShowCheckedModeBanner: false,
+            scrollBehavior: const _AppScrollBehavior(),
             theme: AppTheme.light(),
             darkTheme: AppTheme.dark(),
             themeMode: _store.settings.themeMode,
@@ -83,6 +85,18 @@ class _VocabDeckAppState extends State<VocabDeckApp>
       ),
     );
   }
+}
+
+class _AppScrollBehavior extends MaterialScrollBehavior {
+  const _AppScrollBehavior();
+
+  @override
+  Set<PointerDeviceKind> get dragDevices => {
+        PointerDeviceKind.touch,
+        PointerDeviceKind.mouse,
+        PointerDeviceKind.stylus,
+        PointerDeviceKind.trackpad,
+      };
 }
 
 class _SplashView extends StatelessWidget {

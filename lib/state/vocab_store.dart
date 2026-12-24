@@ -23,7 +23,7 @@ import '../services/tts_service.dart';
 import '../services/word_pool_service.dart';
 import '../utils/date_utils.dart';
 
-/// 词库今日自动更新批次进度摘要
+/// 词库今日自动更新批次进度摘要（含三关闭环状态：背词 + 选词快测 + 拼写听写）
 class DailyBatchStatus {
   final int doneCount;
   final int totalCount;
@@ -33,6 +33,8 @@ class DailyBatchStatus {
   final int poolTotal;
   final bool autoUpdateEnabled;
   final int batchSize;
+  final bool choiceQuizDone;
+  final bool spellingQuizDone;
 
   const DailyBatchStatus({
     required this.doneCount,
@@ -43,15 +45,26 @@ class DailyBatchStatus {
     required this.poolTotal,
     required this.autoUpdateEnabled,
     required this.batchSize,
+    this.choiceQuizDone = false,
+    this.spellingQuizDone = false,
   });
 
+  /// 本批翻卡新词是否全部学完
+  bool get flashcardsDone => totalCount > 0 && doneCount >= totalCount;
+
+  /// 是否已学完翻卡但尚差选词快测或拼写听写通关
+  bool get needsQuizToUnlockNext =>
+      flashcardsDone && (!choiceQuizDone || !spellingQuizDone);
+
+  /// 三关（背词 + 选词快测 + 拼写听写）是否全部通关
   bool get isCompleted =>
-      completedDateKey != null || (totalCount > 0 && doneCount >= totalCount);
+      completedDateKey != null ||
+      (flashcardsDone && choiceQuizDone && spellingQuizDone);
 }
 
 /// 全局应用状态容器（V3.0：支持 6000 英语/1000 词组/3000 日语每日自动更新、全库查词、多设备云同步及自由增删）
 class VocabStore extends ChangeNotifier {
-  static const int currentSchemaVersion = 3;
+  static const int currentSchemaVersion = 5;
 
   final StorageService _storage;
   final TtsService _tts;
@@ -158,8 +171,11 @@ class VocabStore extends ChangeNotifier {
         if (schemaVer < 2) {
           await _migrateFromV1ToV2();
         }
-        if (schemaVer < currentSchemaVersion) {
+        if (schemaVer < 3) {
           await _migrateFromV2ToV3();
+        }
+        if (schemaVer < currentSchemaVersion) {
+          await _migrateToV5ShuffledPools();
           await _storage.setSchemaVersion(currentSchemaVersion);
         }
 
@@ -275,6 +291,39 @@ class VocabStore extends ChangeNotifier {
     }
   }
 
+  /// V5 平滑升级：更名并扩容「英语常见单词 (8000词)」与「英语常见短语 (2000组)」，彻底打散随机排布到每日
+  Future<void> _migrateToV5ShuffledPools() async {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    bool changed = false;
+
+    for (int i = 0; i < _decks.length; i++) {
+      final d = _decks[i];
+      if (d.id == 'deck_en_core') {
+        _decks[i] = d.copyWith(
+          name: '英语常见单词',
+          description: '内置 8,000 个英语常见单词（高考/四六级/日常高频全覆盖），全库打散随机排布到每日',
+          poolAssetPath: WordPoolService.english6000Asset,
+          poolTotalCount: 8000,
+          updatedAt: now,
+        );
+        changed = true;
+      } else if (d.id == SeedPhrases.deckId) {
+        _decks[i] = d.copyWith(
+          name: '英语常见短语',
+          description: '内置 2,000 组英语常见短语与搭配（高考/四六级/日常口语），全库打散随机排布到每日',
+          poolAssetPath: WordPoolService.englishPhrasesAsset,
+          poolTotalCount: 2000,
+          updatedAt: now,
+        );
+        changed = true;
+      }
+    }
+
+    if (changed) {
+      await _persistAll();
+    }
+  }
+
   /// 为绑定了离线词池且尚未释放任何批次的词库，释放第 1 天首批新词
   Future<void> _releaseInitialPoolBatches({DateTime? now}) async {
     final today = StudyDateUtils.todayKey(now);
@@ -364,6 +413,8 @@ class VocabStore extends ChangeNotifier {
             currentBatchDateKey: today,
             currentBatchCardIds: sliced.cards.map((c) => c.id).toList(),
             clearLastBatchCompletedDateKey: true,
+            clearLastChoiceQuizCompletedBatchDateKey: true,
+            clearLastSpellingQuizCompletedBatchDateKey: true,
             updatedAt: nowMs,
           );
           updatedNotices.add('${deck.name} +${sliced.cards.length} 词');
@@ -384,7 +435,11 @@ class VocabStore extends ChangeNotifier {
     return updatedNotices;
   }
 
-  /// 检查某个词库的当前批次是否已全部完成练习；若刚完成则锁定完成日期以触发次日自动更新
+  /// 检查某个词库的当前批次是否已全部完成「三关闭环」：
+  /// 1. 本批翻卡全部学完
+  /// 2. 已完成选词快测
+  /// 3. 已完成拼写听写
+  /// 只有三关全部通关才会锁定 lastBatchCompletedDateKey，从而在次日解锁下一批新词！
   bool _refreshBatchCompletionForDeck(String deckId, {DateTime? now}) {
     final idx = _decks.indexWhere((d) => d.id == deckId);
     if (idx == -1) return false;
@@ -403,17 +458,34 @@ class VocabStore extends ChangeNotifier {
     final allPracticed = batchCards.every((c) => c.lastReviewedAt != null);
     if (!allPracticed) return false;
 
+    // 若翻卡刚学完，但选词快测或拼写听写还未完成，则明确提示还差测验通关，绝不提前解锁明日更新
+    if (!deck.isChoiceQuizDoneForCurrentBatch ||
+        !deck.isSpellingQuizDoneForCurrentBatch) {
+      final missing = <String>[
+        if (!deck.isChoiceQuizDoneForCurrentBatch) '选词快测',
+        if (!deck.isSpellingQuizDoneForCurrentBatch) '拼写听写',
+      ];
+      _dailyUpdateBanner =
+          '《${deck.name}》本批翻卡已学完！还需完成「${missing.join(" + ")}」才可解锁下一批更新。';
+      return false;
+    }
+
     final today = StudyDateUtils.todayKey(now);
+    // 如果是次日补做前一天遗留的测验（currentBatchDateKey < today），记录为原批次日期以便立刻解锁今日新词
+    final batchDate = deck.currentBatchDateKey;
+    final completedKey =
+        (batchDate != null && today.compareTo(batchDate) > 0) ? batchDate : today;
+
     _decks[idx] = deck.copyWith(
-      lastBatchCompletedDateKey: today,
+      lastBatchCompletedDateKey: completedKey,
       updatedAt: (now ?? DateTime.now()).millisecondsSinceEpoch,
     );
     _dailyUpdateBanner =
-        '🎉《${deck.name}》今日批次已全部学完，明天打开将自动更新下一批 +${deck.dailyBatchSize} 词！';
+        '🎉《${deck.name}》本批三关（背词 + 选词 + 拼写）已全部通关，次日自动解锁下一批 +${deck.dailyBatchSize} 词！';
     return true;
   }
 
-  /// 查询词库当前每日自动更新批次的进度
+  /// 查询词库当前每日自动更新批次的进度（含三关完成情况）
   DailyBatchStatus? dailyBatchStatusForDeck(String deckId) {
     final deck = deckById(deckId);
     if (deck == null || !deck.hasWordPool) return null;
@@ -431,7 +503,140 @@ class VocabStore extends ChangeNotifier {
       poolTotal: deck.poolTotalCount,
       autoUpdateEnabled: deck.dailyAutoUpdate,
       batchSize: deck.dailyBatchSize,
+      choiceQuizDone: deck.isChoiceQuizDoneForCurrentBatch,
+      spellingQuizDone: deck.isSpellingQuizDoneForCurrentBatch,
     );
+  }
+
+  /// 全部开启每日自动更新的大词池
+  List<VocabDeck> get autoUpdateDecks =>
+      _decks.where((d) => d.hasWordPool && d.dailyAutoUpdate).toList();
+
+  /// 已完成当前批次翻卡学习、具备测验资格的每日更新词库
+  List<VocabDeck> get decksReadyForQuiz => autoUpdateDecks.where((d) {
+        final st = dailyBatchStatusForDeck(d.id);
+        return st != null && st.flashcardsDone;
+      }).toList();
+
+  /// 已背完当前批次新词，但还差「选词快测」或「拼写听写」未通关的词库
+  List<VocabDeck> get decksAwaitingQuiz => autoUpdateDecks.where((d) {
+        final st = dailyBatchStatusForDeck(d.id);
+        return st != null && st.needsQuizToUnlockNext;
+      }).toList();
+
+  /// 是否允许进入今日「选词快测 / 拼写听写」通关测试
+  /// 规则：每日更新词库必须先学完本批翻卡，才能开始本轮测试（自定义词库或无每日词库时直接放行）
+  bool canStartDailyQuiz({String? deckId}) {
+    if (deckId != null) {
+      final d = deckById(deckId);
+      if (d == null || !d.hasWordPool || !d.dailyAutoUpdate) return true;
+      return dailyBatchStatusForDeck(deckId)?.flashcardsDone ?? false;
+    }
+    if (autoUpdateDecks.isEmpty) return true;
+    return decksReadyForQuiz.isNotEmpty;
+  }
+
+  /// 当前已背完的每日词库是否全部完成了「选词快测」
+  bool get isDailyChoiceQuizDone =>
+      decksReadyForQuiz.isNotEmpty &&
+      decksReadyForQuiz.every((d) => d.isChoiceQuizDoneForCurrentBatch);
+
+  /// 当前已背完的每日词库是否全部完成了「拼写听写」
+  bool get isDailySpellingQuizDone =>
+      decksReadyForQuiz.isNotEmpty &&
+      decksReadyForQuiz.every((d) => d.isSpellingQuizDoneForCurrentBatch);
+
+  /// 标记一轮「选词快测 / 拼写听写 / 本周错题周期回顾」已完整结束
+  /// - 若对应每日更新词库已完成本批翻卡，则自动打卡对应测验关；
+  /// - 若选词 + 拼写两关均已完成且当前已是次日补考，将立即自动解锁今日新一批单词！
+  Future<String?> markQuizSessionCompleted({
+    required bool isSpelling,
+    String? deckId,
+    bool isWeeklyMistakeReview = false,
+    DateTime? now,
+  }) async {
+    final currentNow = now ?? DateTime.now();
+    final today = StudyDateUtils.todayKey(currentNow);
+    final nowMs = currentNow.millisecondsSinceEpoch;
+
+    if (isWeeklyMistakeReview) {
+      _settings = _settings.copyWith(lastWeeklyMistakeReviewDateKey: today);
+      notifyListeners();
+      await _storage.saveSettings(_settings);
+      return '已完成本周错题周期回顾！本轮仍答错的词已重新进入双重核对监控。';
+    }
+
+    final targetDeckIds = <String>[];
+    if (deckId != null) {
+      final st = dailyBatchStatusForDeck(deckId);
+      if (st != null && st.flashcardsDone) {
+        targetDeckIds.add(deckId);
+      }
+    } else {
+      for (final d in decksReadyForQuiz) {
+        targetDeckIds.add(d.id);
+      }
+    }
+
+    if (targetDeckIds.isEmpty) return null;
+
+    bool decksChanged = false;
+    bool unlockedAnyOverdue = false;
+    final passedNames = <String>[];
+    final stillWaitingNames = <String>[];
+
+    for (final id in targetDeckIds) {
+      final idx = _decks.indexWhere((d) => d.id == id);
+      if (idx == -1) continue;
+      final d = _decks[idx];
+      final batchKey = d.currentBatchDateKey ?? today;
+      final updated = isSpelling
+          ? d.copyWith(
+              lastSpellingQuizCompletedBatchDateKey: batchKey,
+              updatedAt: nowMs,
+            )
+          : d.copyWith(
+              lastChoiceQuizCompletedBatchDateKey: batchKey,
+              updatedAt: nowMs,
+            );
+      _decks[idx] = updated;
+      decksChanged = true;
+
+      final newlyCompleted = _refreshBatchCompletionForDeck(id, now: currentNow);
+      if (newlyCompleted) {
+        passedNames.add(updated.name);
+        if (d.currentBatchDateKey != null &&
+            today.compareTo(d.currentBatchDateKey!) > 0) {
+          unlockedAnyOverdue = true;
+        }
+      } else if (!updated.isChoiceQuizDoneForCurrentBatch ||
+          !updated.isSpellingQuizDoneForCurrentBatch) {
+        stillWaitingNames.add(updated.name);
+      }
+    }
+
+    if (decksChanged) {
+      await _storage.saveDecks(_decks);
+      notifyListeners();
+      _scheduleAutoSync();
+    }
+
+    // 若刚刚补完了前一天遗留的测验，立刻自动解锁今日新词！
+    if (unlockedAnyOverdue) {
+      final released = await checkAndRunDailyAutoUpdates(now: currentNow);
+      if (released.isNotEmpty) {
+        return '🎉 上批测试全部通关，已为你立即解锁今日新词：${released.join("，")}！';
+      }
+    }
+
+    if (passedNames.isNotEmpty) {
+      return '🎉 ${passedNames.join("、")} 今日三关（背词 + 选词 + 拼写）全部通关！明天打开将自动解锁下一批新词。';
+    }
+    if (stillWaitingNames.isNotEmpty) {
+      final nextStep = isSpelling ? '选词快测' : '拼写听写';
+      return '本轮${isSpelling ? "拼写听写" : "选词快测"}已通关！再完成「$nextStep」即可解锁明日更新。';
+    }
+    return null;
   }
 
   /// 调整词库的每日自动更新开关与每次释放词数（修改词量时自动实时同步当前批次：调小退池、调大补池）
@@ -654,16 +859,19 @@ class VocabStore extends ChangeNotifier {
 
         final remainingCards =
             _cards.where((c) => remainingIds.contains(c.id)).toList();
-        final nowAllDone = remainingCards.isNotEmpty &&
+        final nowAllFlashcardsDone = remainingCards.isNotEmpty &&
             remainingCards.every((c) => c.lastReviewedAt != null);
+        final nowAllGatesDone = nowAllFlashcardsDone &&
+            deck.isChoiceQuizDoneForCurrentBatch &&
+            deck.isSpellingQuizDoneForCurrentBatch;
 
         _decks[deckIdx] = deck.copyWith(
           poolReleasedCount: newReleased,
           currentBatchCardIds: remainingIds,
-          lastBatchCompletedDateKey: nowAllDone
+          lastBatchCompletedDateKey: nowAllGatesDone
               ? (deck.lastBatchCompletedDateKey ?? StudyDateUtils.todayKey())
               : null,
-          clearLastBatchCompletedDateKey: !nowAllDone,
+          clearLastBatchCompletedDateKey: !nowAllGatesDone,
           updatedAt: nowMs,
         );
       }
@@ -751,15 +959,88 @@ class VocabStore extends ChangeNotifier {
     return _cards.where((c) => c.isDue(now)).length;
   }
 
+  /// 生词本（星标收藏 + 仍在监控中的活跃错题）
   List<VocabCard> get notebookCards {
     final list = _cards.where((c) => c.isInNotebook).toList();
     list.sort((a, b) {
+      if (a.isActiveMistake != b.isActiveMistake) {
+        return a.isActiveMistake ? -1 : 1;
+      }
       final lapseCmp = b.lapseCount.compareTo(a.lapseCount);
       if (lapseCmp != 0) return lapseCmp;
       if (a.isStarred != b.isStarred) return a.isStarred ? -1 : 1;
       return b.createdAt.compareTo(a.createdAt);
     });
     return list;
+  }
+
+  /// 活跃错题监控列表（含 0/2 待初核 与 1/2 待二次复核，均尚未获得白名单）
+  List<VocabCard> get activeMistakeCards {
+    final list = _cards.where((c) => c.isActiveMistake).toList();
+    list.sort((a, b) {
+      if (a.isPendingSecondCheck != b.isPendingSecondCheck) {
+        return a.isPendingSecondCheck ? -1 : 1;
+      }
+      final lapseCmp = b.lapseCount.compareTo(a.lapseCount);
+      if (lapseCmp != 0) return lapseCmp;
+      return (b.lastMistakeAt ?? b.createdAt)
+          .compareTo(a.lastMistakeAt ?? a.createdAt);
+    });
+    return list;
+  }
+
+  /// 已做对 1 次、等待后续再次核对才可给白名单的错题（1/2）
+  List<VocabCard> get pendingSecondCheckCards =>
+      _cards.where((c) => c.isPendingSecondCheck).toList();
+
+  /// 已通过 2 次独立核对获得白名单的历史错题
+  List<VocabCard> get whitelistedMistakeCards {
+    final list = _cards.where((c) => c.isMistakeWhitelisted).toList();
+    list.sort((a, b) => (b.lastMistakeVerifyAt ?? b.lastReviewedAt ?? 0)
+        .compareTo(a.lastMistakeVerifyAt ?? a.lastReviewedAt ?? 0));
+    return list;
+  }
+
+  /// 近 7 天积累的全部错题（用于每周周期回顾：把一星期积累的错题统一再做一次）
+  List<VocabCard> weeklyMistakeCards({DateTime? now}) {
+    final list = _cards.where((c) => c.isWeeklyMistake(now)).toList();
+    list.sort((a, b) {
+      if (a.isActiveMistake != b.isActiveMistake) {
+        return a.isActiveMistake ? -1 : 1;
+      }
+      return (b.lastMistakeAt ?? b.lastReviewedAt ?? 0)
+          .compareTo(a.lastMistakeAt ?? a.lastReviewedAt ?? 0);
+    });
+    return list;
+  }
+
+  /// 是否已到每周错题周期回顾提醒时间（有本周错题，且距上次周回顾 >= 7 天或从未做过周回顾）
+  bool isWeeklyMistakeReviewDue({DateTime? now}) {
+    final weekly = weeklyMistakeCards(now: now);
+    if (weekly.isEmpty) return false;
+    final lastKey = _settings.lastWeeklyMistakeReviewDateKey;
+    if (lastKey == null || lastKey.isEmpty) return true;
+    final parsed = DateTime.tryParse(lastKey);
+    if (parsed == null) return true;
+    final ref = now ?? DateTime.now();
+    return ref.difference(parsed).inDays >= 7;
+  }
+
+  /// 测验卡片的来源标签（用于在选词快测 / 拼写听写中直观展示「本批新学」「往期回顾」「待二次复核」等状态）
+  String quizOriginTag(VocabCard card) {
+    if (card.isPendingSecondCheck) return '错题待二次复核 (1/2)';
+    if (card.isActiveMistake) return '错题监控 (0/2)';
+    final allCurrentBatchIds = <String>{};
+    for (final d in autoUpdateDecks) {
+      allCurrentBatchIds.addAll(d.currentBatchCardIds);
+    }
+    if (allCurrentBatchIds.contains(card.id)) {
+      return '本批新学';
+    }
+    if (card.lastReviewedAt != null) {
+      return '往期回顾';
+    }
+    return '已学词';
   }
 
   DailyStudyStat get todayStat {
@@ -799,10 +1080,22 @@ class VocabStore extends ChangeNotifier {
   List<VocabCard> buildStudyQueue({
     String? deckId,
     bool notebookOnly = false,
+    bool activeMistakeOnly = false,
+    bool weeklyMistakeOnly = false,
     bool includeNonDueFallback = false,
     int limit = 25,
+    DateTime? now,
   }) {
-    final now = DateTime.now();
+    final currentNow = now ?? DateTime.now();
+    if (weeklyMistakeOnly) {
+      final list = weeklyMistakeCards(now: currentNow);
+      return list.length > limit ? list.sublist(0, limit) : list;
+    }
+    if (activeMistakeOnly) {
+      final list = activeMistakeCards;
+      return list.length > limit ? list.sublist(0, limit) : list;
+    }
+
     Iterable<VocabCard> pool = _cards;
     if (deckId != null) {
       pool = pool.where((c) => c.deckId == deckId);
@@ -827,7 +1120,7 @@ class VocabStore extends ChangeNotifier {
         } else {
           otherNewCards.add(c);
         }
-      } else if (c.isDue(now)) {
+      } else if (c.isDue(currentNow)) {
         dueReview.add(c);
       } else {
         upcoming.add(c);
@@ -854,32 +1147,132 @@ class VocabStore extends ChangeNotifier {
     return queue;
   }
 
-  /// 构建测验题目集（选择题 / 拼写练习）
-  /// V5.0 严格与每日计划联动：默认 [learnedOnly] = true，只从「已经学过」的单词中抽考，绝不出现没学过的生词！
+  /// 按权重无放回随机抽样（让活跃错题与薄弱旧词拥有更高复现概率，同时普通已学旧词也有概率被抽到回顾）
+  List<VocabCard> _weightedSample(List<VocabCard> candidates, int count) {
+    if (count <= 0 || candidates.isEmpty) return const [];
+    if (candidates.length <= count) {
+      return List<VocabCard>.from(candidates)..shuffle(_random);
+    }
+    final remaining = List<VocabCard>.from(candidates);
+    final picked = <VocabCard>[];
+
+    int weightOf(VocabCard c) {
+      if (c.isPendingSecondCheck) return 5; // 待二次复核错题优先安排再核对
+      if (c.isActiveMistake) return 4; // 活跃错题高频抽查
+      if (c.isDue()) return 2;
+      return 1; // 已掌握往期旧词也保留稳定回顾概率
+    }
+
+    while (picked.length < count && remaining.isNotEmpty) {
+      final totalWeight = remaining.fold<int>(0, (sum, c) => sum + weightOf(c));
+      var r = _random.nextInt(totalWeight);
+      int chosenIdx = 0;
+      for (int i = 0; i < remaining.length; i++) {
+        r -= weightOf(remaining[i]);
+        if (r < 0) {
+          chosenIdx = i;
+          break;
+        }
+      }
+      picked.add(remaining.removeAt(chosenIdx));
+    }
+    return picked;
+  }
+
+  /// 构建测验题目集（选词快测 / 拼写听写 / 错题复核 / 每周错题周期回顾）
+  /// - 默认 [learnedOnly] = true：严格只从「已经学过」的词中抽题，绝不考未学过的生词；
+  /// - 滚动回顾机制：从第 2 天起（存在往期已学词时），自动以约 30% 的比例按权重随机混入前面几天学过的单词进行回顾练习！
   List<VocabCard> buildQuizCards({
     String? deckId,
     bool notebookOnly = false,
+    bool activeMistakeOnly = false,
+    bool weeklyMistakeOnly = false,
     bool learnedOnly = true,
-    int limit = 15,
+    int limit = 20,
+    DateTime? now,
   }) {
+    if (weeklyMistakeOnly) {
+      final weekly = weeklyMistakeCards(now: now);
+      if (weekly.isEmpty) return const [];
+      // 周期回顾完整覆盖近 7 天积累错题（若超过上限则优先考仍活跃错题）
+      final cap = max(limit, weekly.length);
+      return weekly.take(cap).toList()..shuffle(_random);
+    }
+
+    if (activeMistakeOnly) {
+      final active = activeMistakeCards;
+      if (active.isEmpty) return const [];
+      return active.take(max(limit, active.length)).toList()..shuffle(_random);
+    }
+
+    if (notebookOnly) {
+      final nb = notebookCards.where((c) {
+        if (deckId != null && c.deckId != deckId) return false;
+        return true;
+      }).toList();
+      return _weightedSample(nb, limit);
+    }
+
     final pool = _cards.where((c) {
       if (deckId != null && c.deckId != deckId) return false;
-      if (notebookOnly && !c.isInNotebook) return false;
-      if (learnedOnly && !notebookOnly && c.lastReviewedAt == null) {
-        return false;
-      }
+      if (learnedOnly && c.lastReviewedAt == null) return false;
       return true;
     }).toList();
+    if (pool.isEmpty) return const [];
 
-    pool.shuffle(_random);
-    pool.sort((a, b) {
-      final scoreA = a.lapseCount * 2 + (a.isDue() ? 1 : 0);
-      final scoreB = b.lapseCount * 2 + (b.isDue() ? 1 : 0);
-      return scoreB.compareTo(scoreA);
-    });
+    // 区分「本批新学词」与「往期已学回顾词」
+    final currentBatchIdSet = <String>{};
+    if (deckId != null) {
+      final d = deckById(deckId);
+      if (d != null) {
+        currentBatchIdSet.addAll(d.currentBatchCardIds);
+      }
+    } else {
+      for (final d in autoUpdateDecks) {
+        currentBatchIdSet.addAll(d.currentBatchCardIds);
+      }
+    }
 
-    final selected = pool.take(limit).toList()..shuffle(_random);
-    return selected;
+    final currentBatchLearned = <VocabCard>[];
+    final historicalLearned = <VocabCard>[];
+    for (final c in pool) {
+      if (currentBatchIdSet.contains(c.id)) {
+        currentBatchLearned.add(c);
+      } else {
+        historicalLearned.add(c);
+      }
+    }
+
+    // 第 2 天及以后存在往期已学词：按约 30% 比例概率混入前面学过的单词回顾（优先复核 1/2 错题与薄弱词，同时随机回顾已掌握旧词）
+    if (historicalLearned.isNotEmpty && currentBatchLearned.isNotEmpty) {
+      final histQuota = min(
+        historicalLearned.length,
+        max(1, (limit * 0.30).round()),
+      );
+      final pickedHistorical = _weightedSample(historicalLearned, histQuota);
+
+      final currentQuota = max(0, limit - pickedHistorical.length);
+      final pickedCurrent = _weightedSample(currentBatchLearned, currentQuota);
+
+      final selected = <VocabCard>[...pickedCurrent, ...pickedHistorical];
+
+      // 若本批词数少于目标，用剩余往期词补齐
+      if (selected.length < limit) {
+        final selectedIds = selected.map((e) => e.id).toSet();
+        final extraHistorical = historicalLearned
+            .where((c) => !selectedIds.contains(c.id))
+            .toList();
+        selected.addAll(
+          _weightedSample(extraHistorical, limit - selected.length),
+        );
+      }
+
+      selected.shuffle(_random);
+      return selected;
+    }
+
+    // 第 1 天仅含本批已学词（或全部为历史词）
+    return _weightedSample(pool, limit);
   }
 
   /// 为选择题抽取干扰项（优先同词库、同语种）
@@ -1051,18 +1444,19 @@ class VocabStore extends ChangeNotifier {
     return updated;
   }
 
-  Future<void> recordQuizOutcome(
+  Future<VocabCard?> recordQuizOutcome(
     String cardId,
     bool isCorrect, {
     DateTime? now,
   }) async {
     final index = _cards.indexWhere((c) => c.id == cardId);
-    if (index == -1) return;
+    if (index == -1) return null;
 
     final current = _cards[index];
     final wasNew = current.lastReviewedAt == null;
     final quality = isCorrect ? ReviewQuality.good : ReviewQuality.again;
-    _cards[index] = Sm2Service.review(current, quality, now: now);
+    final updated = Sm2Service.review(current, quality, now: now);
+    _cards[index] = updated;
 
     _bumpTodayStat(
       wasNew: wasNew,
@@ -1080,6 +1474,7 @@ class VocabStore extends ChangeNotifier {
       if (batchCompleted) _storage.saveDecks(_decks),
     ]);
     _scheduleAutoSync();
+    return updated;
   }
 
   void _bumpTodayStat({
@@ -1236,9 +1631,141 @@ class VocabStore extends ChangeNotifier {
   Future<void> removeFromNotebook(String cardId) async {
     final idx = _cards.indexWhere((c) => c.id == cardId);
     if (idx == -1) return;
-    _cards[idx] = _cards[idx].copyWith(isStarred: false, lapseCount: 0);
+    // 取消星标；若仍是活跃错题，仅移除星标不绕过双重核对白名单监控
+    _cards[idx] = _cards[idx].copyWith(isStarred: false);
     notifyListeners();
     await _storage.saveCards(_cards);
+    _scheduleAutoSync();
+  }
+
+  /// 撤销翻卡页面刚刚误触的一次评分（原样还原卡片状态、今日统计计数及词库本批完成标记）
+  Future<void> undoSm2Review({
+    required VocabCard previousCard,
+    required bool wasNew,
+    required bool wasCorrect,
+    DateTime? now,
+  }) async {
+    final idx = _cards.indexWhere((c) => c.id == previousCard.id);
+    if (idx == -1) return;
+
+    _cards[idx] = previousCard;
+
+    // 同步回退今日打卡统计中的误触 +1
+    final key = StudyDateUtils.todayKey(now);
+    final existing = _stats[key];
+    if (existing != null) {
+      _stats[key] = existing.copyWith(
+        reviewedCount: max(0, existing.reviewedCount - 1),
+        newLearnedCount:
+            max(0, existing.newLearnedCount - (wasNew ? 1 : 0)),
+        correctCount:
+            max(0, existing.correctCount - (wasCorrect ? 1 : 0)),
+      );
+    }
+
+    // 如果回退后该词变成未学且属于词库当前批次，撤销本批已完成状态
+    bool deckChanged = false;
+    final deckIdx = _decks.indexWhere((d) => d.id == previousCard.deckId);
+    if (deckIdx != -1 &&
+        previousCard.lastReviewedAt == null &&
+        _decks[deckIdx].currentBatchCardIds.contains(previousCard.id) &&
+        _decks[deckIdx].lastBatchCompletedDateKey != null) {
+      _decks[deckIdx] = _decks[deckIdx].copyWith(
+        clearLastBatchCompletedDateKey: true,
+        updatedAt: DateTime.now().millisecondsSinceEpoch,
+      );
+      deckChanged = true;
+    }
+
+    notifyListeners();
+    await Future.wait([
+      _storage.saveCards(_cards),
+      _storage.saveStats(_stats),
+      if (deckChanged) _storage.saveDecks(_decks),
+    ]);
+    _scheduleAutoSync();
+  }
+
+  /// 将单张误触的单词卡片重置为「未学习」状态（重新回到今日待学队列）
+  Future<void> resetCardProgress(String cardId) async {
+    final idx = _cards.indexWhere((c) => c.id == cardId);
+    if (idx == -1) return;
+
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final target = _cards[idx];
+    _cards[idx] = target.copyWith(
+      repetitions: 0,
+      intervalDays: 0,
+      easeFactor: Sm2Service.defaultEaseFactor,
+      nextReviewAt: now,
+      clearLastReviewedAt: true,
+      correctCount: 0,
+      lapseCount: 0,
+      mistakeConsecutiveCorrect: 0,
+      clearLastMistakeAt: true,
+      clearLastMistakeVerifyAt: true,
+      mistakeCleared: false,
+    );
+
+    bool deckChanged = false;
+    final deckIdx = _decks.indexWhere((d) => d.id == target.deckId);
+    if (deckIdx != -1 &&
+        _decks[deckIdx].currentBatchCardIds.contains(target.id)) {
+      _decks[deckIdx] = _decks[deckIdx].copyWith(
+        clearLastBatchCompletedDateKey: true,
+        clearLastChoiceQuizCompletedBatchDateKey: true,
+        clearLastSpellingQuizCompletedBatchDateKey: true,
+        updatedAt: now,
+      );
+      deckChanged = true;
+    }
+
+    notifyListeners();
+    await Future.wait([
+      _storage.saveCards(_cards),
+      if (deckChanged) _storage.saveDecks(_decks),
+    ]);
+    _scheduleAutoSync();
+  }
+
+  /// 仅重置每日更新词库「当前批次今日新词」的学习进度（保留往期已学记录）
+  Future<void> resetCurrentBatchProgress(String deckId) async {
+    final deckIdx = _decks.indexWhere((d) => d.id == deckId);
+    if (deckIdx == -1) return;
+    final deck = _decks[deckIdx];
+    final batchSet = deck.currentBatchCardIds.toSet();
+    if (batchSet.isEmpty) {
+      await resetDeckProgress(deckId);
+      return;
+    }
+
+    final now = DateTime.now().millisecondsSinceEpoch;
+    _cards = _cards.map((c) {
+      if (c.deckId != deckId || !batchSet.contains(c.id)) return c;
+      return c.copyWith(
+        repetitions: 0,
+        intervalDays: 0,
+        easeFactor: Sm2Service.defaultEaseFactor,
+        nextReviewAt: now,
+        clearLastReviewedAt: true,
+        correctCount: 0,
+        lapseCount: 0,
+        mistakeConsecutiveCorrect: 0,
+        clearLastMistakeAt: true,
+        clearLastMistakeVerifyAt: true,
+        mistakeCleared: false,
+      );
+    }).toList();
+
+    _decks[deckIdx] = deck.copyWith(
+      clearLastBatchCompletedDateKey: true,
+      clearLastChoiceQuizCompletedBatchDateKey: true,
+      clearLastSpellingQuizCompletedBatchDateKey: true,
+      updatedAt: now,
+    );
+
+    notifyListeners();
+    await _persistDecksAndCards();
     _scheduleAutoSync();
   }
 
@@ -1254,12 +1781,18 @@ class VocabStore extends ChangeNotifier {
         clearLastReviewedAt: true,
         correctCount: 0,
         lapseCount: 0,
+        mistakeConsecutiveCorrect: 0,
+        clearLastMistakeAt: true,
+        clearLastMistakeVerifyAt: true,
+        mistakeCleared: false,
       );
     }).toList();
     final idx = _decks.indexWhere((d) => d.id == deckId);
     if (idx != -1) {
       _decks[idx] = _decks[idx].copyWith(
         clearLastBatchCompletedDateKey: true,
+        clearLastChoiceQuizCompletedBatchDateKey: true,
+        clearLastSpellingQuizCompletedBatchDateKey: true,
         updatedAt: now,
       );
     }
@@ -1275,6 +1808,24 @@ class VocabStore extends ChangeNotifier {
     _syncConfig = next;
     notifyListeners();
     await _storage.saveSyncConfig(_syncConfig);
+  }
+
+  /// 全局下拉刷新统一入口：
+  /// 1. 已配置飞牛 WebDAV / Gist 云同步时，立即拉取并智能合并多设备最新数据（无需关后台重启）；
+  /// 2. 自动检查跨日更新与批次对齐并通知全应用界面刷新。
+  Future<String> refreshAll() async {
+    if (_syncConfig.isConfigured) {
+      return syncNow(silent: true);
+    }
+    final notices = await checkAndRunDailyAutoUpdates();
+    if (await _sanitizeAutoUpdateDecks()) {
+      await _persistAll();
+    }
+    notifyListeners();
+    if (notices.isNotEmpty) {
+      return '已刷新并解锁新词：${notices.join("，")}';
+    }
+    return '已刷新最新学习状态（配置飞牛云同步后下拉可自动拉取其他设备进度）';
   }
 
   /// 立即执行双向云端同步（拉取 -> 冲突智能合并 -> 推送 -> 检查每日更新）

@@ -52,7 +52,7 @@ class _SyllableBreakdownViewState extends State<SyllableBreakdownView> {
     }
   }
 
-  /// 点击单个音标胶囊：离线播放该国际音标的标准真人单音
+  /// 点击下方单个音标胶囊：完全独立，仅播放该国际音标的标准真人单音（不触发上方拆分块）
   Future<void> _onTapSingleSymbol(
     int segIdx,
     int tokIdx,
@@ -63,7 +63,7 @@ class _SyllableBreakdownViewState extends State<SyllableBreakdownView> {
     final key = '$segIdx:$tokIdx';
     setState(() {
       _isSpellingOut = false;
-      _activeSegmentIndex = segIdx;
+      _activeSegmentIndex = -1; // 与上方彩色拆分块彻底独立，只高亮下方当前音标
       _activeTokenKey = key;
     });
 
@@ -73,13 +73,12 @@ class _SyllableBreakdownViewState extends State<SyllableBreakdownView> {
       if (mounted && _activeTokenKey == key && !_isSpellingOut) {
         setState(() {
           _activeTokenKey = null;
-          _activeSegmentIndex = -1;
         });
       }
     });
   }
 
-  /// 点击整个音节积木：先快速拼出本音节单音标，再清晰合读本音节（彻底实现“先拆后合”）
+  /// 点击上方彩色拆分块：完全独立，直接读出该拆分块本身（不串播下方单音标）
   Future<void> _onTapSegment(
     int segIdx,
     PhonicsSegment seg,
@@ -91,52 +90,25 @@ class _SyllableBreakdownViewState extends State<SyllableBreakdownView> {
       return;
     }
 
+    await store.ipaAudio.stop();
     setState(() {
       _isSpellingOut = false;
-      _activeSegmentIndex = segIdx;
+      _activeSegmentIndex = segIdx; // 只高亮上方当前拆分块，与下方音标互不干扰
       _activeTokenKey = null;
     });
 
-    final playable = segTokens.where((t) => t.isPlayable).toList();
-    if (playable.isNotEmpty) {
-      final ok = await store.ipaAudio.playTokenSequence(
-        segTokens,
-        gap: const Duration(milliseconds: 35),
-        onHighlightIndex: (tokIdx) {
-          if (!mounted) return;
-          setState(() {
-            if (tokIdx < 0) {
-              _activeTokenKey = null;
-            } else {
-              _activeSegmentIndex = segIdx;
-              _activeTokenKey = '$segIdx:$tokIdx';
-            }
-          });
-        },
-      );
-      if (!ok || !mounted) return;
-      await Future<void>.delayed(const Duration(milliseconds: 80));
-    }
-
-    if (!mounted) return;
-    setState(() {
-      _activeSegmentIndex = segIdx;
-      _activeTokenKey = null;
-    });
-    // 核心修复：拼完单音标后立即把本段音节合起来读！
     await store.speakSyllable(seg.letters, widget.card);
 
-    Future.delayed(const Duration(milliseconds: 450), () {
+    Future.delayed(const Duration(milliseconds: 520), () {
       if (mounted && _activeSegmentIndex == segIdx && !_isSpellingOut) {
         setState(() {
           _activeSegmentIndex = -1;
-          _activeTokenKey = null;
         });
       }
     });
   }
 
-  /// 逐段拼读 → 整词合读：每段先拆音再合读该音节，最后慢速+原速完整合读整词
+  /// 逐段合读 → 整词连读：上方依次朗读每个拆分块，最后合读完整单词/词组
   Future<void> _toggleSpellOut(
     List<PhonicsSegment> segments,
     List<List<IpaSymbolToken>> segTokenLists,
@@ -154,55 +126,34 @@ class _SyllableBreakdownViewState extends State<SyllableBreakdownView> {
       return;
     }
 
-    setState(() => _isSpellingOut = true);
+    setState(() {
+      _isSpellingOut = true;
+      _activeTokenKey = null;
+    });
 
     try {
-      for (int s = 0; s < segments.length; s++) {
-        if (!mounted || !_isSpellingOut) return;
-        final seg = segments[s];
-        final tokens = segTokenLists[s];
-        final hasPlayable = tokens.any((t) => t.isPlayable);
-
-        setState(() {
-          _activeSegmentIndex = s;
-          _activeTokenKey = null;
-        });
-
-        // 1. 拆读本音节内单个音标
-        if (hasPlayable) {
-          final ok = await store.ipaAudio.playTokenSequence(
-            tokens,
-            gap: const Duration(milliseconds: 40),
-            onHighlightIndex: (tokIdx) {
-              if (!mounted || !_isSpellingOut) return;
-              setState(() {
-                _activeSegmentIndex = s;
-                _activeTokenKey = tokIdx < 0 ? null : '$s:$tokIdx';
-              });
-            },
-          );
-          if (!ok || !mounted || !_isSpellingOut) return;
-          await Future<void>.delayed(const Duration(milliseconds: 70));
-        }
-
-        // 2. 合读当前这一段音节（多音节或词组时每段合读一次）
-        if (segments.length > 1 && mounted && _isSpellingOut) {
+      if (segments.length > 1) {
+        for (int s = 0; s < segments.length; s++) {
+          if (!mounted || !_isSpellingOut) return;
           setState(() {
             _activeSegmentIndex = s;
             _activeTokenKey = null;
           });
-          await store.speakSyllable(seg.letters, widget.card, wait: true);
-          await Future<void>.delayed(const Duration(milliseconds: 110));
+          await store.speakSyllable(
+            segments[s].letters,
+            widget.card,
+            wait: true,
+          );
+          await Future<void>.delayed(const Duration(milliseconds: 120));
         }
       }
 
-      // 3. 全词合并连读：先慢速清晰合读，再标准语速自然合读
       if (mounted && _isSpellingOut) {
         setState(() {
           _activeSegmentIndex = -1;
           _activeTokenKey = null;
         });
-        await Future<void>.delayed(const Duration(milliseconds: 180));
+        await Future<void>.delayed(const Duration(milliseconds: 160));
         if (mounted && _isSpellingOut) {
           await store.speakCardWordSlowAndWait(widget.card);
         }
@@ -222,6 +173,141 @@ class _SyllableBreakdownViewState extends State<SyllableBreakdownView> {
     }
   }
 
+  /// 构建单个彩色音节块 + 下方独立音标胶囊列
+  Widget _buildSegmentColumn(
+    BuildContext context,
+    int segIdx,
+    PhonicsSegment seg,
+    List<IpaSymbolToken> tokens,
+    int totalSegments,
+  ) {
+    final cs = Theme.of(context).colorScheme;
+    final color = _palette[segIdx % _palette.length];
+    final isSegActive = _activeSegmentIndex == segIdx;
+
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        // 字母音节积木块
+        Material(
+          color: isSegActive
+              ? color
+              : color.withAlpha(seg.isPrimaryStress ? 36 : 20),
+          borderRadius: BorderRadius.circular(14),
+          child: InkWell(
+            onTap: () => _onTapSegment(segIdx, seg, tokens),
+            borderRadius: BorderRadius.circular(14),
+            child: AnimatedContainer(
+              duration: const Duration(milliseconds: 180),
+              padding: const EdgeInsets.symmetric(
+                horizontal: 11,
+                vertical: 8,
+              ),
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(
+                  color: isSegActive
+                      ? color
+                      : color.withAlpha(seg.isPrimaryStress ? 200 : 85),
+                  width: seg.isPrimaryStress || isSegActive ? 2.0 : 1.0,
+                ),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (seg.isPrimaryStress) ...[
+                    Icon(
+                      Icons.bolt_rounded,
+                      size: 14,
+                      color: isSegActive ? Colors.white : color,
+                    ),
+                    const SizedBox(width: 2),
+                  ],
+                  Text(
+                    seg.letters,
+                    style: TextStyle(
+                      fontSize: totalSegments >= 5 ? 20 : 24,
+                      fontWeight: seg.isPrimaryStress
+                          ? FontWeight.w900
+                          : FontWeight.w700,
+                      color: isSegActive ? Colors.white : color,
+                      letterSpacing: 0.3,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+
+        // 音节正下方的逐个可点击 IPA 音标胶囊
+        if (tokens.isNotEmpty) ...[
+          const SizedBox(height: 6),
+          Wrap(
+            alignment: WrapAlignment.center,
+            spacing: 3,
+            runSpacing: 3,
+            children: List.generate(tokens.length, (tokIdx) {
+              final tok = tokens[tokIdx];
+              final key = '$segIdx:$tokIdx';
+              final isTokActive = _activeTokenKey == key;
+
+              if (tok.isStressMark) {
+                return Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 1),
+                  child: Text(
+                    tok.display,
+                    style: TextStyle(
+                      fontSize: 14,
+                      fontWeight: FontWeight.w900,
+                      color: color,
+                    ),
+                  ),
+                );
+              }
+
+              return GestureDetector(
+                onTap: () => _onTapSingleSymbol(segIdx, tokIdx, tok),
+                child: AnimatedContainer(
+                  duration: const Duration(milliseconds: 140),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 6,
+                    vertical: 3,
+                  ),
+                  decoration: BoxDecoration(
+                    color: isTokActive ? color : color.withAlpha(24),
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(
+                      color: isTokActive ? color : color.withAlpha(70),
+                    ),
+                  ),
+                  child: Text(
+                    tok.display,
+                    style: TextStyle(
+                      fontSize: 13,
+                      fontWeight:
+                          isTokActive ? FontWeight.w800 : FontWeight.w600,
+                      color: isTokActive ? Colors.white : cs.onSurface,
+                    ),
+                  ),
+                ),
+              );
+            }),
+          ),
+        ] else if (seg.ipa.isNotEmpty) ...[
+          const SizedBox(height: 5),
+          Text(
+            seg.ipa,
+            style: TextStyle(
+              fontSize: 12,
+              color: cs.onSurfaceVariant,
+            ),
+          ),
+        ],
+      ],
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final segments = PhonicsSplitter.resolveForCard(
@@ -229,163 +315,78 @@ class _SyllableBreakdownViewState extends State<SyllableBreakdownView> {
       isEnglish: widget.isEnglish,
     );
     final segTokenLists = segments
-        .map((s) => widget.isEnglish ? IpaAudioService.parseTokens(s.ipa) : const <IpaSymbolToken>[])
+        .map((s) => widget.isEnglish
+            ? IpaAudioService.parseTokens(s.ipa)
+            : const <IpaSymbolToken>[])
         .toList();
     final hasAnyPlayableIpa = segTokenLists.any(
       (list) => list.any((t) => t.isPlayable),
     );
     final cs = Theme.of(context).colorScheme;
 
+    // 按 startsNewWord 将音节聚合成词组（单个单词只有 1 组；短语中每个词自成 1 组，词内紧排、词间留白）
+    final wordGroups = <List<int>>[];
+    for (int i = 0; i < segments.length; i++) {
+      if (i == 0 || segments[i].startsNewWord) {
+        wordGroups.add([i]);
+      } else {
+        wordGroups.last.add(i);
+      }
+    }
+    final isMultiWordPhrase = wordGroups.length > 1;
+
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
         // 彩色音节积木 + 逐个可点击音标胶囊
-        Wrap(
-          alignment: WrapAlignment.center,
-          crossAxisAlignment: WrapCrossAlignment.start,
-          spacing: 6,
-          runSpacing: 12,
-          children: List.generate(segments.length, (segIdx) {
-            final seg = segments[segIdx];
-            final tokens = segTokenLists[segIdx];
-            final color = _palette[segIdx % _palette.length];
-            final isSegActive = _activeSegmentIndex == segIdx;
-
-            return Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                // 字母音节积木块
-                Material(
-                  color: isSegActive
-                      ? color
-                      : color.withAlpha(seg.isPrimaryStress ? 36 : 20),
-                  borderRadius: BorderRadius.circular(14),
-                  child: InkWell(
-                    onTap: () => _onTapSegment(segIdx, seg, tokens),
-                    borderRadius: BorderRadius.circular(14),
-                    child: AnimatedContainer(
-                      duration: const Duration(milliseconds: 180),
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 12,
-                        vertical: 8,
+        if (!isMultiWordPhrase)
+          Wrap(
+            alignment: WrapAlignment.center,
+            crossAxisAlignment: WrapCrossAlignment.start,
+            spacing: 6,
+            runSpacing: 12,
+            children: List.generate(
+              segments.length,
+              (segIdx) => _buildSegmentColumn(
+                context,
+                segIdx,
+                segments[segIdx],
+                segTokenLists[segIdx],
+                segments.length,
+              ),
+            ),
+          )
+        else
+          Wrap(
+            alignment: WrapAlignment.center,
+            crossAxisAlignment: WrapCrossAlignment.start,
+            spacing: 18,
+            runSpacing: 14,
+            children: wordGroups.map((group) {
+              return Wrap(
+                alignment: WrapAlignment.center,
+                crossAxisAlignment: WrapCrossAlignment.start,
+                spacing: 5,
+                runSpacing: 8,
+                children: group
+                    .map(
+                      (segIdx) => _buildSegmentColumn(
+                        context,
+                        segIdx,
+                        segments[segIdx],
+                        segTokenLists[segIdx],
+                        segments.length,
                       ),
-                      decoration: BoxDecoration(
-                        borderRadius: BorderRadius.circular(14),
-                        border: Border.all(
-                          color: isSegActive
-                              ? color
-                              : color.withAlpha(seg.isPrimaryStress ? 200 : 85),
-                          width: seg.isPrimaryStress || isSegActive ? 2.0 : 1.0,
-                        ),
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          if (seg.isPrimaryStress) ...[
-                            Icon(
-                              Icons.bolt_rounded,
-                              size: 14,
-                              color: isSegActive ? Colors.white : color,
-                            ),
-                            const SizedBox(width: 2),
-                          ],
-                          Text(
-                            seg.letters,
-                            style: TextStyle(
-                              fontSize: segments.length >= 5 ? 20 : 24,
-                              fontWeight: seg.isPrimaryStress
-                                  ? FontWeight.w900
-                                  : FontWeight.w700,
-                              color: isSegActive ? Colors.white : color,
-                              letterSpacing: 0.3,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                ),
-
-                // 音节正下方的逐个可点击 IPA 音标胶囊
-                if (tokens.isNotEmpty) ...[
-                  const SizedBox(height: 6),
-                  Wrap(
-                    alignment: WrapAlignment.center,
-                    spacing: 3,
-                    runSpacing: 3,
-                    children: List.generate(tokens.length, (tokIdx) {
-                      final tok = tokens[tokIdx];
-                      final key = '$segIdx:$tokIdx';
-                      final isTokActive = _activeTokenKey == key;
-
-                      if (tok.isStressMark) {
-                        return Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: 1),
-                          child: Text(
-                            tok.display,
-                            style: TextStyle(
-                              fontSize: 14,
-                              fontWeight: FontWeight.w900,
-                              color: color,
-                            ),
-                          ),
-                        );
-                      }
-
-                      return GestureDetector(
-                        onTap: () => _onTapSingleSymbol(segIdx, tokIdx, tok),
-                        child: AnimatedContainer(
-                          duration: const Duration(milliseconds: 140),
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 6,
-                            vertical: 3,
-                          ),
-                          decoration: BoxDecoration(
-                            color: isTokActive
-                                ? color
-                                : color.withAlpha(24),
-                            borderRadius: BorderRadius.circular(8),
-                            border: Border.all(
-                              color: isTokActive
-                                  ? color
-                                  : color.withAlpha(70),
-                            ),
-                          ),
-                          child: Text(
-                            tok.display,
-                            style: TextStyle(
-                              fontSize: 13,
-                              fontWeight: isTokActive
-                                  ? FontWeight.w800
-                                  : FontWeight.w600,
-                              color: isTokActive
-                                  ? Colors.white
-                                  : cs.onSurface,
-                            ),
-                          ),
-                        ),
-                      );
-                    }),
-                  ),
-                ] else if (seg.ipa.isNotEmpty) ...[
-                  const SizedBox(height: 5),
-                  Text(
-                    seg.ipa,
-                    style: TextStyle(
-                      fontSize: 12,
-                      color: cs.onSurfaceVariant,
-                    ),
-                  ),
-                ],
-              ],
-            );
-          }),
-        ),
+                    )
+                    .toList(),
+              );
+            }).toList(),
+          ),
 
         if (widget.isEnglish && hasAnyPlayableIpa) ...[
           const SizedBox(height: 10),
           Text(
-            '点击下方小音标听单音 · 点击彩色色块先拼后合读本段',
+            '点上方彩色拆分块读该段 · 点下方音标听单音（互不干扰）',
             style: TextStyle(
               fontSize: 11,
               color: cs.onSurfaceVariant,
@@ -409,7 +410,7 @@ class _SyllableBreakdownViewState extends State<SyllableBreakdownView> {
                 size: 18,
               ),
               label: Text(
-                _isSpellingOut ? '停止拼读合读' : '逐段拼读 → 合读整词',
+                _isSpellingOut ? '停止连读' : '逐段合读 → 整词连读',
                 style: const TextStyle(
                   fontSize: 12,
                   fontWeight: FontWeight.w700,

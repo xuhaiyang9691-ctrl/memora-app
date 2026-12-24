@@ -5,6 +5,7 @@ import '../models/vocab_deck.dart';
 import '../state/app_scope.dart';
 import '../theme/app_theme.dart';
 import '../widgets/ai_deck_generator_sheet.dart';
+import '../widgets/app_refresh_wrapper.dart';
 import '../widgets/card_form_dialog.dart';
 import '../widgets/deck_form_dialog.dart';
 import '../widgets/gemini_bridge_sheet.dart';
@@ -124,9 +125,12 @@ class _DecksScreenState extends State<DecksScreen> {
           ),
         ],
       ),
-      body: ListView(
-        padding: const EdgeInsets.fromLTRB(16, 8, 16, 36),
-        children: [
+      body: RefreshIndicator(
+        onRefresh: () => triggerAppPullRefresh(context),
+        child: ListView(
+          physics: const AlwaysScrollableScrollPhysics(),
+          padding: const EdgeInsets.fromLTRB(16, 8, 16, 36),
+          children: [
           TextField(
             controller: _searchController,
             onChanged: (v) => setState(() => _query = v),
@@ -380,6 +384,7 @@ class _DecksScreenState extends State<DecksScreen> {
             ),
           ],
         ],
+        ),
       ),
     );
   }

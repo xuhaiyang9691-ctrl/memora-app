@@ -11,6 +11,7 @@ import '../services/translation_service.dart';
 import '../services/voice_input_service.dart';
 import '../state/app_scope.dart';
 import '../theme/app_theme.dart';
+import '../widgets/app_refresh_wrapper.dart';
 import 'ai_settings_screen.dart';
 
 /// 多模态翻译页面（离线 + 在线双模引擎：支持文本翻译、拍照 OCR 翻译、语音实时翻译）
@@ -416,9 +417,12 @@ class _TranslateScreenState extends State<TranslateScreen> {
           ),
         ],
       ),
-      body: ListView(
-        padding: const EdgeInsets.fromLTRB(16, 6, 16, 28),
-        children: [
+      body: RefreshIndicator(
+        onRefresh: () => triggerAppPullRefresh(context),
+        child: ListView(
+          physics: const AlwaysScrollableScrollPhysics(),
+          padding: const EdgeInsets.fromLTRB(16, 6, 16, 28),
+          children: [
           // 1. 源语种 <-> 目标语种选择条
           Card(
             child: Padding(
@@ -887,6 +891,7 @@ class _TranslateScreenState extends State<TranslateScreen> {
                 ),
           ],
         ],
+        ),
       ),
     );
   }
