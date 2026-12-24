@@ -508,9 +508,18 @@ class VocabStore extends ChangeNotifier {
     );
   }
 
-  /// 全部开启每日自动更新的大词池
+  /// 全部绑定了离线大词池的词库（含已开启和已暂从今日计划中移除的词库，供用户随时自由勾选/恢复）
+  List<VocabDeck> get allDailyPoolDecks =>
+      _decks.where((d) => d.hasWordPool).toList();
+
+  /// 当前已启用参与「今日每日更新计划与测试」的大词池
   List<VocabDeck> get autoUpdateDecks =>
       _decks.where((d) => d.hasWordPool && d.dailyAutoUpdate).toList();
+
+  /// 快速切换某个大词池是否参与「今日每日更新计划与测试」（关闭后不阻塞测验、不出现在测验与今日待学中，保留全部历史进度，随时可重新勾选）
+  Future<void> setDeckDailyPlanEnabled(String deckId, bool enabled) async {
+    await updateDeckDailySettings(deckId, dailyAutoUpdate: enabled);
+  }
 
   /// 已完成当前批次翻卡学习、具备测验资格的每日更新词库
   List<VocabDeck> get decksReadyForQuiz => autoUpdateDecks.where((d) {
@@ -907,19 +916,30 @@ class VocabStore extends ChangeNotifier {
   }
 
   /// 词库今日待学数量：
-  /// - 对开启每日自动更新的大词池，精准显示「当前批次未学词 + 已到期历史复习词」（绝不会把冗余未学词算成“学 80”）
+  /// - 对开启每日自动更新的大词池：本批还有未学词时精准返回「本批剩余未学词数」（改 10 词就严格显示“学 10”，绝不叠加旧错题导致“学 12”）；
+  ///   本批全部学完后，返回到期的旧词复习数。
+  /// - 对已从今日计划中暂停的大词池：返回 0，不占用今日待学数。
   int dueCountForDeck(String deckId) {
     final now = DateTime.now();
     final deck = deckById(deckId);
-    if (deck != null && deck.hasWordPool && deck.dailyAutoUpdate) {
+    if (deck != null && deck.hasWordPool) {
+      if (!deck.dailyAutoUpdate) return 0;
       final batchSet = deck.currentBatchCardIds.toSet();
-      return _cards.where((c) {
-        if (c.deckId != deckId) return false;
-        if (c.lastReviewedAt == null) {
-          return batchSet.contains(c.id);
-        }
-        return c.isDue(now);
-      }).length;
+      final batchRemaining = _cards
+          .where((c) =>
+              c.deckId == deckId &&
+              batchSet.contains(c.id) &&
+              c.lastReviewedAt == null)
+          .length;
+      if (batchRemaining > 0) {
+        return batchRemaining;
+      }
+      return _cards
+          .where((c) =>
+              c.deckId == deckId &&
+              c.lastReviewedAt != null &&
+              c.isDue(now))
+          .length;
     }
     return _cards.where((c) => c.deckId == deckId && c.isDue(now)).length;
   }
@@ -955,8 +975,11 @@ class VocabStore extends ChangeNotifier {
   }
 
   int get totalDueCount {
-    final now = DateTime.now();
-    return _cards.where((c) => c.isDue(now)).length;
+    int sum = 0;
+    for (final d in _decks) {
+      sum += dueCountForDeck(d.id);
+    }
+    return sum;
   }
 
   /// 生词本（星标收藏 + 仍在监控中的活跃错题）
@@ -1096,9 +1119,18 @@ class VocabStore extends ChangeNotifier {
       return list.length > limit ? list.sublist(0, limit) : list;
     }
 
+    final deck = deckId != null ? deckById(deckId) : null;
+    final pausedPoolDeckIds = _decks
+        .where((d) => d.hasWordPool && !d.dailyAutoUpdate)
+        .map((d) => d.id)
+        .toSet();
+
     Iterable<VocabCard> pool = _cards;
     if (deckId != null) {
       pool = pool.where((c) => c.deckId == deckId);
+    } else if (!notebookOnly) {
+      // 全库智能复习时自动跳过用户已从今日计划中暂停的大词池
+      pool = pool.where((c) => !pausedPoolDeckIds.contains(c.deckId));
     }
     if (notebookOnly) {
       pool = pool.where((c) => c.isInNotebook);
@@ -1109,9 +1141,9 @@ class VocabStore extends ChangeNotifier {
     final otherNewCards = <VocabCard>[];
     final upcoming = <VocabCard>[];
 
-    final currentBatchIds = deckId != null
-        ? (deckById(deckId)?.currentBatchCardIds.toSet() ?? const <String>{})
-        : const <String>{};
+    final currentBatchIds = deck != null
+        ? deck.currentBatchCardIds.toSet()
+        : autoUpdateDecks.expand((d) => d.currentBatchCardIds).toSet();
 
     for (final c in pool) {
       if (c.lastReviewedAt == null) {
@@ -1130,6 +1162,17 @@ class VocabStore extends ChangeNotifier {
     dueReview.sort((a, b) => a.nextReviewAt.compareTo(b.nextReviewAt));
     batchNewCards.sort((a, b) => a.createdAt.compareTo(b.createdAt));
     otherNewCards.sort((a, b) => a.createdAt.compareTo(b.createdAt));
+
+    // 当进入指定每日更新词库且本批还有未学新词时，严格只排本批剩余新词（点击“学 10”就正好学 10 张，绝不多出旧词）
+    if (deck != null &&
+        deck.hasWordPool &&
+        deck.dailyAutoUpdate &&
+        !notebookOnly &&
+        batchNewCards.isNotEmpty) {
+      return batchNewCards.length > limit
+          ? batchNewCards.sublist(0, limit)
+          : batchNewCards;
+    }
 
     final queue = <VocabCard>[
       ...batchNewCards,
@@ -1213,8 +1256,16 @@ class VocabStore extends ChangeNotifier {
       return _weightedSample(nb, limit);
     }
 
+    final pausedPoolDeckIds = deckId == null
+        ? _decks
+            .where((d) => d.hasWordPool && !d.dailyAutoUpdate)
+            .map((d) => d.id)
+            .toSet()
+        : const <String>{};
+
     final pool = _cards.where((c) {
       if (deckId != null && c.deckId != deckId) return false;
+      if (deckId == null && pausedPoolDeckIds.contains(c.deckId)) return false;
       if (learnedOnly && c.lastReviewedAt == null) return false;
       return true;
     }).toList();

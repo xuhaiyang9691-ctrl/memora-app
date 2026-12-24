@@ -62,87 +62,212 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
-  /// 校验每日闭环门禁：必须先完成今日翻卡学习，才能开启选词快测 / 拼写听写通关
-  void _handleStartDailyQuiz({required bool isSpelling}) {
-    final store = AppScope.read(context);
-    if (!store.canStartDailyQuiz()) {
-      final dailyDecks = store.autoUpdateDecks;
-      final firstUnfinished = dailyDecks.isNotEmpty ? dailyDecks.first : null;
-      showDialog<void>(
-        context: context,
-        builder: (ctx) => AlertDialog(
+  /// 打开「自由筛选今日学习与测试词库」弹窗（如今天不学日语，可直接取消勾选移出今日计划与测验，随时可恢复）
+  Future<void> _openDailyPlanFilterDialog() async {
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) {
+        final store = AppScope.of(ctx);
+        final cs = Theme.of(ctx).colorScheme;
+        final allPoolDecks = store.allDailyPoolDecks;
+        return AlertDialog(
           title: const Row(
             children: [
-              Icon(Icons.lock_clock_rounded, color: Color(0xFFDF1F44)),
+              Icon(Icons.filter_alt_rounded, color: AppTheme.seedColor),
               SizedBox(width: 8),
-              Expanded(child: Text('请先完成今日背词计划')),
+              Expanded(child: Text('自由筛选今日学习与测试')),
             ],
           ),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const Text(
-                '当前学习闭环规则：\n① 背完本批每日新词 → ② 选词快测通关 → ③ 拼写听写通关 → 次日解锁新一轮更新。',
-                style: TextStyle(fontSize: 13, height: 1.5),
-              ),
-              const SizedBox(height: 12),
-              ...dailyDecks.map((d) {
-                final st = store.dailyBatchStatusForDeck(d.id);
-                final done = st?.doneCount ?? 0;
-                final total = st?.totalCount ?? d.dailyBatchSize;
-                return Padding(
-                  padding: const EdgeInsets.only(bottom: 6),
-                  child: Row(
-                    children: [
-                      const Icon(Icons.menu_book_rounded, size: 15),
-                      const SizedBox(width: 6),
-                      Expanded(
-                        child: Text(
-                          d.name,
-                          style: const TextStyle(
-                            fontSize: 13,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                      ),
-                      Text(
-                        '已学 $done / $total 词',
-                        style: const TextStyle(
-                          fontSize: 12,
-                          fontWeight: FontWeight.w700,
-                          color: Color(0xFFDF1F44),
-                        ),
-                      ),
-                    ],
+          content: SizedBox(
+            width: 360,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  '取消勾选今天不想学的词库（例如暂时不学日语），它不会占用今日待学数、不会阻塞测验，也不会混入测验题目；原有进度完整保留，随时可重新勾选。',
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    height: 1.5,
+                    color: cs.onSurfaceVariant,
                   ),
-                );
-              }),
-            ],
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(ctx).pop(),
-              child: const Text('稍后再说'),
-            ),
-            if (firstUnfinished != null)
-              FilledButton.icon(
-                onPressed: () {
-                  Navigator.of(ctx).pop();
-                  Navigator.of(context).push(
-                    MaterialPageRoute<void>(
-                      builder: (_) => FlashcardStudyScreen(
-                        deckId: firstUnfinished.id,
-                        title: firstUnfinished.name,
+                ),
+                const SizedBox(height: 12),
+                ...allPoolDecks.map((d) {
+                  final st = store.dailyBatchStatusForDeck(d.id);
+                  final done = st?.doneCount ?? 0;
+                  final total = st?.totalCount ?? d.dailyBatchSize;
+                  final enabled = d.dailyAutoUpdate;
+                  return CheckboxListTile(
+                    contentPadding: EdgeInsets.zero,
+                    dense: true,
+                    value: enabled,
+                    onChanged: (v) async {
+                      if (v == null) return;
+                      await store.setDeckDailyPlanEnabled(d.id, v);
+                    },
+                    title: Text(
+                      d.name,
+                      style: TextStyle(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w700,
+                        decoration:
+                            enabled ? null : TextDecoration.lineThrough,
+                        color: enabled ? null : cs.onSurfaceVariant,
+                      ),
+                    ),
+                    subtitle: Text(
+                      enabled
+                          ? '已参与今日计划 · 本批 $done / $total 词'
+                          : '已移出今日计划与测试（进度已保留）',
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        color: enabled
+                            ? AppTheme.successColor
+                            : cs.onSurfaceVariant,
                       ),
                     ),
                   );
-                },
-                icon: const Icon(Icons.play_arrow_rounded, size: 18),
-                label: const Text('立即去背词'),
-              ),
+                }),
+              ],
+            ),
+          ),
+          actions: [
+            FilledButton(
+              onPressed: () => Navigator.of(ctx).pop(),
+              child: const Text('完成'),
+            ),
           ],
-        ),
+        );
+      },
+    );
+  }
+
+  /// 校验每日闭环门禁：必须先完成今日翻卡学习，才能开启选词快测 / 拼写听写通关
+  /// 支持在弹窗内直接自由勾选/移出今天不想学的词库（例如临时去掉日语）
+  void _handleStartDailyQuiz({required bool isSpelling}) {
+    final store = AppScope.read(context);
+    if (!store.canStartDailyQuiz()) {
+      showDialog<void>(
+        context: context,
+        builder: (ctx) {
+          final liveStore = AppScope.of(ctx);
+          final cs = Theme.of(ctx).colorScheme;
+          final allPoolDecks = liveStore.allDailyPoolDecks;
+          final activeDailyDecks = liveStore.autoUpdateDecks;
+          final canStartNow = liveStore.canStartDailyQuiz();
+          final firstUnfinished = activeDailyDecks.isNotEmpty
+              ? activeDailyDecks.first
+              : null;
+
+          return AlertDialog(
+            title: const Row(
+              children: [
+                Icon(Icons.lock_clock_rounded, color: Color(0xFFDF1F44)),
+                SizedBox(width: 8),
+                Expanded(child: Text('请先完成今日背词计划')),
+              ],
+            ),
+            content: SizedBox(
+              width: 360,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text(
+                    '当前学习闭环规则：\n① 背完本批每日新词 → ② 选词快测通关 → ③ 拼写听写通关 → 次日解锁新一轮更新。',
+                    style: TextStyle(fontSize: 13, height: 1.5),
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    '💡 可直接取消勾选今天不想学的词库（如暂时不学日语），取消后不阻塞且不考该词库，随时可恢复。',
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      height: 1.45,
+                      color: cs.primary,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  ...allPoolDecks.map((d) {
+                    final st = liveStore.dailyBatchStatusForDeck(d.id);
+                    final done = st?.doneCount ?? 0;
+                    final total = st?.totalCount ?? d.dailyBatchSize;
+                    final enabled = d.dailyAutoUpdate;
+                    return CheckboxListTile(
+                      contentPadding: EdgeInsets.zero,
+                      dense: true,
+                      value: enabled,
+                      onChanged: (v) async {
+                        if (v == null) return;
+                        await liveStore.setDeckDailyPlanEnabled(d.id, v);
+                      },
+                      title: Text(
+                        d.name,
+                        style: TextStyle(
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w700,
+                          decoration:
+                              enabled ? null : TextDecoration.lineThrough,
+                          color: enabled ? null : cs.onSurfaceVariant,
+                        ),
+                      ),
+                      secondary: Text(
+                        enabled ? '已学 $done/$total' : '已移出',
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w700,
+                          color: enabled
+                              ? (done >= total && total > 0
+                                  ? AppTheme.successColor
+                                  : const Color(0xFFDF1F44))
+                              : cs.onSurfaceVariant,
+                        ),
+                      ),
+                    );
+                  }),
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(ctx).pop(),
+                child: const Text('稍后再说'),
+              ),
+              if (canStartNow)
+                FilledButton.icon(
+                  onPressed: () {
+                    Navigator.of(ctx).pop();
+                    Navigator.of(context).push(
+                      MaterialPageRoute<void>(
+                        builder: (_) => isSpelling
+                            ? const SpellingQuizScreen(title: '已学词拼写听写')
+                            : const ChoiceQuizScreen(title: '已学词选词快测'),
+                      ),
+                    );
+                  },
+                  icon: const Icon(Icons.play_arrow_rounded, size: 18),
+                  label: Text(isSpelling ? '立即拼写听写' : '立即选词快测'),
+                )
+              else if (firstUnfinished != null)
+                FilledButton.icon(
+                  onPressed: () {
+                    Navigator.of(ctx).pop();
+                    Navigator.of(context).push(
+                      MaterialPageRoute<void>(
+                        builder: (_) => FlashcardStudyScreen(
+                          deckId: firstUnfinished.id,
+                          title: firstUnfinished.name,
+                        ),
+                      ),
+                    );
+                  },
+                  icon: const Icon(Icons.play_arrow_rounded, size: 18),
+                  label: const Text('立即去背词'),
+                ),
+            ],
+          );
+        },
       );
       return;
     }
@@ -173,9 +298,8 @@ class _HomeScreenState extends State<HomeScreen> {
     final spellingDoneToday = store.isDailySpellingQuizDone;
     final syncConfigured = store.syncConfig.isConfigured;
 
-    final dailyPlanDecks = store.decks
-        .where((d) => d.hasWordPool && d.dailyAutoUpdate)
-        .toList();
+    final allPoolDecks = store.allDailyPoolDecks;
+    final dailyPlanDecks = store.autoUpdateDecks;
 
     return Scaffold(
       appBar: AppBar(
@@ -615,8 +739,8 @@ class _HomeScreenState extends State<HomeScreen> {
             ),
           ),
 
-          // ---- 今日每日自动更新计划 + 右上角「+」小加号（快速管词库/加词库）----
-          if (dailyPlanDecks.isNotEmpty) ...[
+          // ---- 今日每日自动更新计划 + 自由筛选词库 + 右上角「+」小加号 ----
+          if (allPoolDecks.isNotEmpty) ...[
             const SizedBox(height: 20),
             Row(
               children: [
@@ -633,9 +757,14 @@ class _HomeScreenState extends State<HomeScreen> {
                     visualDensity: VisualDensity.compact,
                     padding: const EdgeInsets.symmetric(horizontal: 6),
                   ),
-                  onPressed: () => showGeminiBridgeSheet(context),
-                  icon: const Icon(Icons.auto_awesome_rounded, size: 15),
-                  label: const Text('联动', style: TextStyle(fontSize: 12)),
+                  onPressed: _openDailyPlanFilterDialog,
+                  icon: const Icon(Icons.filter_alt_outlined, size: 15),
+                  label: Text(
+                    dailyPlanDecks.length < allPoolDecks.length
+                        ? '筛选 ${dailyPlanDecks.length}/${allPoolDecks.length}'
+                        : '筛选',
+                    style: const TextStyle(fontSize: 12),
+                  ),
                 ),
                 TextButton.icon(
                   style: TextButton.styleFrom(
@@ -730,7 +859,27 @@ class _HomeScreenState extends State<HomeScreen> {
               ],
             ),
             const SizedBox(height: 6),
-            ...dailyPlanDecks.map((deck) => _DailyPlanCard(deck: deck)),
+            if (dailyPlanDecks.isEmpty)
+              Card(
+                child: ListTile(
+                  leading: Icon(Icons.pause_circle_outline_rounded,
+                      color: cs.onSurfaceVariant),
+                  title: const Text(
+                    '当前未勾选任何今日更新词库',
+                    style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700),
+                  ),
+                  subtitle: const Text(
+                    '点击右侧「筛选」可随时重新勾选英语单词、短语或日语词库',
+                    style: TextStyle(fontSize: 12),
+                  ),
+                  trailing: FilledButton.tonal(
+                    onPressed: _openDailyPlanFilterDialog,
+                    child: const Text('去筛选'),
+                  ),
+                ),
+              )
+            else
+              ...dailyPlanDecks.map((deck) => _DailyPlanCard(deck: deck)),
           ],
 
           const SizedBox(height: 14),

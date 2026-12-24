@@ -1,6 +1,6 @@
 workflows:
   ios-ipa-release:
-    name: Build Memora V6.0.0 iOS IPA
+    name: Build Memora V6.0.1 iOS IPA
     max_build_duration: 30
     instance_type: mac_mini_m2
     environment:
@@ -15,13 +15,13 @@ workflows:
       - name: 2. 安装 iOS CocoaPods 原生依赖
         script: |
           cd ios && pod install --repo-update
-      - name: 3. 编译无签名 iOS Release 并打包 Memora-v6.0.0.ipa
+      - name: 3. 编译无签名 iOS Release 并打包 Memora-v6.0.1.ipa
         script: |
           flutter build ios --release --no-codesign
           mkdir -p build/ipa/Payload
           cp -r build/ios/iphoneos/Runner.app build/ipa/Payload/
           cd build/ipa
-          zip -r -9 Memora-v6.0.0.ipa Payload
-          ls -lh Memora-v6.0.0.ipa
+          zip -r -9 Memora-v6.0.1.ipa Payload
+          ls -lh Memora-v6.0.1.ipa
     artifacts:
-      - build/ipa/Memora-v6.0.0.ipa
+      - build/ipa/Memora-v6.0.1.ipa

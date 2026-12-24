@@ -496,7 +496,7 @@ class StatsScreen extends StatelessWidget {
                 ),
                 const SizedBox(width: 8),
                 Text(
-                  'Memora V6.0.0 · DeepSeek / Gemini / OpenAI',
+                  'Memora V6.0.1 · DeepSeek / Gemini / OpenAI',
                   style: TextStyle(
                     fontSize: 12,
                     fontWeight: FontWeight.w600,

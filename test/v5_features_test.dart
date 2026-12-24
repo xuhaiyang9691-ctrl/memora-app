@@ -251,5 +251,57 @@ void main() {
       await store.resetCurrentBatchProgress('deck_en_core');
       expect(store.dailyBatchStatusForDeck('deck_en_core')!.doneCount, 0);
     });
+
+    test('改 10 词时即便有昨日到期错题也严格显示学 10，且自由删选关闭日语后不阻塞也不参与测验', () async {
+      SharedPreferences.setMockInitialValues({});
+      final store = VocabStore();
+      await store.initialize();
+
+      // 调为 10 词/天
+      await store.updateDailyLearningCount(10, syncToAutoUpdateDecks: true);
+      final day1 = DateTime.now();
+      final day2 = day1.add(const Duration(days: 1));
+      final day1Ids =
+          List<String>.from(store.deckById('deck_en_core')!.currentBatchCardIds);
+
+      // 模拟第 1 天学完英语 10 词（其中 2 个点了忘记成为到期错题）+ 通关测验 -> 第 2 天解锁新 10 词
+      for (int i = 0; i < day1Ids.length; i++) {
+        await store.submitSm2Review(
+          day1Ids[i],
+          i < 2 ? ReviewQuality.again : ReviewQuality.good,
+          now: day1,
+        );
+      }
+      await store.markQuizSessionCompleted(
+        isSpelling: false,
+        deckId: 'deck_en_core',
+        now: day1,
+      );
+      await store.markQuizSessionCompleted(
+        isSpelling: true,
+        deckId: 'deck_en_core',
+        now: day1,
+      );
+      await store.checkAndRunDailyAutoUpdates(now: day2);
+
+      // 验证：第 2 天新批次为 10 词，即便有 2 个昨日错题到期，待学数也严格显示 10（绝不显示 12！）
+      expect(store.dailyBatchStatusForDeck('deck_en_core')!.totalCount, 10);
+      expect(store.dueCountForDeck('deck_en_core'), 10);
+      final queue = store.buildStudyQueue(deckId: 'deck_en_core', limit: 10);
+      expect(queue.length, 10);
+      expect(queue.every((c) => c.lastReviewedAt == null), isTrue);
+
+      // 验证自由删选：临时取消勾选日语词库 -> 今日待学立刻减少 10，且不出现在 autoUpdateDecks 与全局测验中
+      final dueBefore = store.totalDueCount;
+      await store.setDeckDailyPlanEnabled('deck_ja_n5n4', false);
+      expect(store.autoUpdateDecks.any((d) => d.id == 'deck_ja_n5n4'), isFalse);
+      expect(store.dueCountForDeck('deck_ja_n5n4'), 0);
+      expect(store.totalDueCount, dueBefore - 10);
+
+      // 重新勾选恢复日语词库 -> 进度完好无损
+      await store.setDeckDailyPlanEnabled('deck_ja_n5n4', true);
+      expect(store.autoUpdateDecks.any((d) => d.id == 'deck_ja_n5n4'), isTrue);
+      expect(store.dueCountForDeck('deck_ja_n5n4'), 10);
+    });
   });
 }
